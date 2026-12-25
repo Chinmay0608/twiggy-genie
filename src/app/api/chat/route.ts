@@ -1,0 +1,75 @@
+import { z } from "zod";
+import { runGenieTurn, type ChatTurnMessage } from "@/lib/agent";
+import { getStore } from "@/lib/db";
+import { authenticateRequest } from "@/lib/request-auth";
+
+export const dynamic = "force-dynamic";
+
+const ChatRequestSchema = z.object({
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().min(1).max(4000),
+      }),
+    )
+    .min(1).max(15).refine((messages) => messages.at(-1)?.role === "user"),
+  checkout_id: z.string().regex(/^conf_[a-f0-9]{24}$/).optional(),
+  provider: z.enum(["auto", "groq", "gemini", "fallback"]).optional().default("auto"),
+});
+
+export async function POST(req: Request) {
+  const store = getStore();
+  const user = await authenticateRequest(req, store);
+  if (!user) {
+    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const raw = await req.json().catch(() => null);
+  const parsed = ChatRequestSchema.safeParse(raw);
+  if (!parsed.success) {
+    return new Response(JSON.stringify({ error: "Invalid chat payload", issues: parsed.error.issues }), {
+      status: 400,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      try {
+        await runGenieTurn({
+          store,
+          user,
+          messages: parsed.data.messages as ChatTurnMessage[],
+          checkoutId: parsed.data.checkout_id,
+          preferredProvider: parsed.data.provider,
+          onEvent(ev) {
+            controller.enqueue(encoder.encode(JSON.stringify(ev) + "\n"));
+          },
+        });
+      } catch (err) {
+        controller.enqueue(
+          encoder.encode(
+            JSON.stringify({
+              type: "error",
+              error: err instanceof Error ? err.message : "Agent error",
+            }) + "\n",
+          ),
+        );
+      } finally {
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+    },
+  });
+}

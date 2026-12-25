@@ -1,0 +1,65 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { getStore } from "@/lib/db";
+import { defaultCoordsForCity, getContextualMealBanner, normalizeCity } from "@/lib/geo";
+import { normalizeAllergenList } from "@/lib/guardrails";
+import { authenticateRequest, publicUserView } from "@/lib/request-auth";
+
+const UpdateProfileSchema = z.object({
+  name: z.string().min(1).max(80).optional(),
+  diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),
+  allergens: z.array(z.string()).optional(),
+  city: z.string().min(1).optional(),
+  street: z.string().min(1).max(200).optional(),
+  budget: z.number().positive().optional(),
+});
+
+export async function GET(req: Request) {
+  const store = getStore();
+  const user = await authenticateRequest(req, store);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  return NextResponse.json({
+    user: publicUserView(user),
+    meal_context: getContextualMealBanner(user.city),
+  });
+}
+
+export async function PATCH(req: Request) {
+  const store = getStore();
+  const user = await authenticateRequest(req, store);
+  if (!user) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const raw = await req.json().catch(() => null);
+  const parsed = UpdateProfileSchema.safeParse(raw);
+  if (!parsed.success) {
+    return NextResponse.json({ error: "Invalid profile update", issues: parsed.error.issues }, { status: 400 });
+  }
+
+  const nextCity = parsed.data.city ? normalizeCity(parsed.data.city) : user.city;
+  const coords = defaultCoordsForCity(nextCity);
+  const nextAddress = {
+    ...user.address,
+    city: nextCity,
+    lat: parsed.data.city ? coords.lat : user.address.lat,
+    lng: parsed.data.city ? coords.lng : user.address.lng,
+    street: parsed.data.street ?? (parsed.data.city ? coords.defaultStreet : user.address.street),
+  };
+
+  const updated = await store.updateUser(user.id, {
+    ...(parsed.data.name ? { name: parsed.data.name } : {}),
+    ...(parsed.data.diet ? { diet: parsed.data.diet } : {}),
+    ...(parsed.data.allergens !== undefined ? { allergens: normalizeAllergenList(parsed.data.allergens) } : {}),
+    ...(parsed.data.budget !== undefined ? { budget: Math.round(parsed.data.budget) } : {}),
+    city: nextCity,
+    address: nextAddress,
+  });
+
+  return NextResponse.json({
+    user: publicUserView(updated!),
+    meal_context: getContextualMealBanner(updated!.city),
+  });
+}
