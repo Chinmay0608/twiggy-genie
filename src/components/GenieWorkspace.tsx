@@ -3,10 +3,11 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, Copy, Flame, LogOut, MapPin, Mic, MicOff, Minus, Plus, ReceiptText, Search, Send,
+  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
   Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils,
   Volume2, VolumeX, X,
 } from "lucide-react";
+import { CITY_NEIGHBORHOODS } from "@/lib/geo";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
 import { Brand, dietLabel, FOOD_CATEGORIES, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 
@@ -98,6 +99,11 @@ export default function GenieWorkspace() {
   const [recoveryFeedback, setRecoveryFeedback] = useState<{ message: string; success: boolean } | null>(null);
   const [recoveryPending, setRecoveryPending] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const [pendingCoords, setPendingCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationFeedback, setLocationFeedback] = useState<{ kind: "success" | "info" | "error"; text: string } | null>(null);
+  const [areaFilter, setAreaFilter] = useState("");
 
   // Catalog & cart & orders
   const [restaurants, setRestaurants] = useState<UiRestaurant[]>([]);
@@ -311,13 +317,14 @@ export default function GenieWorkspace() {
   }
 
   async function saveProfileSettings(patch: {
-    city: string; diet: DietType; allergens: string[]; budget: number; street?: string; completeSetup?: true;
+    city: string; diet: DietType; allergens: string[]; budget: number; street?: string; lat?: number; lng?: number; completeSetup?: true; notice?: string;
   }) {
     setSetupPending(true);
     setStatusNotice("");
     try {
+      const { notice, ...payload } = patch;
       const response = await fetch("/api/profile", {
-        method: "PATCH", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify(patch),
+        method: "PATCH", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify(payload),
       });
       if (!response.ok) {
         setStatusNotice("Could not save your preferences. Check the address and budget.");
@@ -326,17 +333,95 @@ export default function GenieWorkspace() {
       setPreview(null);
       setHighValueChecked(false);
       setPreferencesOpen(false);
+      setLocationOpen(false);
+      setPendingCoords(null);
       await refreshAll();
       if (!patch.completeSetup) {
         if (selectedRestaurant && selectedRestaurant.city === patch.city) await openMenu(selectedRestaurant);
         else setSelectedRestaurant(null);
         await searchCatalog(searchQuery, cuisine, quickDelivery, patch.city);
-        setStatusNotice("Preferences saved.");
+        setStatusNotice(notice || "Preferences saved.");
       }
     } catch {
       setStatusNotice("Could not save your preferences. Please try again.");
     } finally {
       setSetupPending(false);
+    }
+  }
+
+  async function detectCurrentLocation(autoSave = false) {
+    if (locating) return;
+    if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
+      setLocationFeedback({ kind: "error", text: "Location detection is not supported in this browser." });
+      return;
+    }
+
+    setLocating(true);
+    setLocationFeedback(null);
+
+    try {
+      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 60000,
+        });
+      });
+
+      const { latitude, longitude } = position.coords;
+      const res = await fetch(
+        `/api/location/reverse?lat=${encodeURIComponent(latitude)}&lng=${encodeURIComponent(longitude)}`,
+      );
+      if (!res.ok) {
+        throw new Error("Could not resolve your coordinates");
+      }
+      const data = (await res.json()) as {
+        city: string;
+        street: string;
+        lat: number;
+        lng: number;
+        detected_area: string;
+        snapped_to_nearest: boolean;
+      };
+
+      setCity(data.city);
+      setStreet(data.street);
+      setPendingCoords({ lat: data.lat, lng: data.lng });
+
+      const noticeText = data.snapped_to_nearest
+        ? `Detected ${data.detected_area} — delivery is live in 6 hubs, switched to nearest hub (${data.city}).`
+        : `Located ${data.street}`;
+
+      setLocationFeedback({
+        kind: data.snapped_to_nearest ? "info" : "success",
+        text: noticeText,
+      });
+
+      if (autoSave) {
+        await saveProfileSettings({
+          city: data.city,
+          diet,
+          allergens,
+          budget,
+          street: data.street,
+          lat: data.lat,
+          lng: data.lng,
+          notice: noticeText,
+        });
+      }
+    } catch (err) {
+      const geoErr = err as { code?: number; message?: string };
+      let message = "Could not detect your location. Please pick an area or enter your street manually.";
+      if (geoErr?.code === 1) {
+        message = "Location permission was denied. Allow browser location access or pick a neighbourhood below.";
+      } else if (geoErr?.code === 2) {
+        message = "Location signal is unavailable right now. Choose an area manually below.";
+      } else if (geoErr?.code === 3) {
+        message = "Location lookup timed out. Try again or pick an area below.";
+      }
+      setLocationFeedback({ kind: "error", text: message });
+    } finally {
+      setLocating(false);
     }
   }
 
@@ -707,7 +792,7 @@ export default function GenieWorkspace() {
     <div className="form-fields">
       <div className="form-pair">
         <label>Delivery city
-          <select value={city} onChange={(event) => { setCity(event.target.value); setStreet(""); }}>
+          <select value={city} onChange={(event) => { setCity(event.target.value); setStreet(""); setPendingCoords(null); setLocationFeedback(null); }}>
             {CITIES.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
@@ -717,9 +802,17 @@ export default function GenieWorkspace() {
           </select>
         </label>
       </div>
-      <label>Delivery address
-        <input placeholder="Street and neighbourhood" autoComplete="street-address" maxLength={200} value={street} onChange={(event) => setStreet(event.target.value)} />
-      </label>
+      <div className="address-field-wrap">
+        <div className="address-field-head">
+          <label htmlFor="profile-street-input">Delivery address</label>
+          <button type="button" className="text-button locate-inline-btn" disabled={locating} onClick={() => void detectCurrentLocation(false)}>
+            <LocateFixed size={14} /> {locating ? "Locating…" : "Locate me"}
+          </button>
+        </div>
+        <input id="profile-street-input" placeholder="Street and neighbourhood" autoComplete="street-address" maxLength={200}
+          value={street} onChange={(event) => { setStreet(event.target.value); setPendingCoords(null); }} />
+        {locationFeedback && <p className={`feedback ${locationFeedback.kind === "error" ? "is-error" : locationFeedback.kind === "success" ? "recovery-success" : ""}`} role="status">{locationFeedback.text}</p>}
+      </div>
       <label>Usual budget (₹)
         <input type="number" min={1} step={1} value={budget || ""} onChange={(event) => setBudget(Number(event.target.value))} placeholder="Default budget ₹" />
       </label>
@@ -794,7 +887,7 @@ export default function GenieWorkspace() {
           <p>Tell us where to deliver and what food suits you. You can edit this any time.</p></header>
         <form className="form-fields" onSubmit={(event) => {
           event.preventDefault();
-          if (!setupPending) void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined, completeSetup: true });
+          if (!setupPending) void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined, lat: pendingCoords?.lat, lng: pendingCoords?.lng, completeSetup: true });
         }}>
           {profileFields()}
           {statusNotice && <p className="feedback is-error" role="alert">{statusNotice}</p>}
@@ -832,7 +925,7 @@ export default function GenieWorkspace() {
       <header className="app-header">
         <div className="header-inner">
           <Brand onHome={goHome} />
-          <button type="button" className="location-button" onClick={() => setPreferencesOpen(true)} title={shippingLabel}>
+          <button type="button" className="location-button" onClick={() => { setLocationFeedback(null); setAreaFilter(""); setLocationOpen(true); }} title={shippingLabel}>
             <MapPin size={19} /><span><b>Deliver to {user.city}</b><small>{shippingLabel}</small></span><ChevronDown size={14} />
           </button>
           <nav className="header-nav" aria-label="Main navigation">
@@ -1013,9 +1106,92 @@ export default function GenieWorkspace() {
         <div className="group-shortcut"><Share2 size={19} /><div><b>Ordering together?</b>{groupCode ? <div><a href={"/group/" + groupCode} target="_blank" rel="noreferrer">Open shared order</a><button className="text-button" type="button" onClick={() => void syncGroupCart()}>Sync to cart</button></div> : <button className="text-button" type="button" onClick={() => void createGroupLink()}>Start a shared order</button>}</div></div>
       </ShopDialog>}
 
+      {locationOpen && <ShopDialog className="location-dialog" title="Choose delivery location" close={() => setLocationOpen(false)}>
+        <button type="button" className="locate-card" disabled={locating || setupPending} onClick={() => void detectCurrentLocation(true)}>
+          <span className="locate-card-icon"><LocateFixed size={20} /></span>
+          <span className="locate-card-copy">
+            <b>{locating ? "Detecting your location…" : "Use current location"}</b>
+            <small>Using GPS to find restaurants & live delivery ETAs near you</small>
+          </span>
+          <Navigation size={16} />
+        </button>
+
+        {locationFeedback && (
+          <p className={`feedback ${locationFeedback.kind === "error" ? "is-error" : locationFeedback.kind === "success" ? "recovery-success" : ""}`} role="status">
+            {locationFeedback.text}
+          </p>
+        )}
+
+        <form className="form-fields" onSubmit={(event) => {
+          event.preventDefault();
+          void saveProfileSettings({
+            city,
+            diet,
+            allergens,
+            budget,
+            street: street.trim() || undefined,
+            lat: pendingCoords?.lat,
+            lng: pendingCoords?.lng,
+            notice: `Delivery location set to ${street.trim() || city}.`,
+          });
+        }}>
+          <div className="form-pair">
+            <label>Delivery city
+              <select value={city} onChange={(event) => { setCity(event.target.value); setStreet(""); setPendingCoords(null); setAreaFilter(""); setLocationFeedback(null); }}>
+                {CITIES.map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>
+            <label>Filter areas
+              <input placeholder={`Search in ${city}…`} value={areaFilter} onChange={(event) => setAreaFilter(event.target.value)} />
+            </label>
+          </div>
+
+          <div className="hub-area-section">
+            <span className="hub-area-label">Popular areas in {city}</span>
+            <div className="filter-row">
+              {(CITY_NEIGHBORHOODS[city] ?? [])
+                .filter((hub) => !areaFilter.trim() || `${hub.area} ${hub.street}`.toLowerCase().includes(areaFilter.trim().toLowerCase()))
+                .map((hub) => (
+                  <button
+                    key={hub.area}
+                    type="button"
+                    className="filter-chip"
+                    aria-pressed={street === hub.street}
+                    disabled={setupPending}
+                    onClick={() => {
+                      setStreet(hub.street);
+                      setPendingCoords({ lat: hub.lat, lng: hub.lng });
+                      void saveProfileSettings({
+                        city,
+                        diet,
+                        allergens,
+                        budget,
+                        street: hub.street,
+                        lat: hub.lat,
+                        lng: hub.lng,
+                        notice: `Delivery location set to ${hub.street}.`,
+                      });
+                    }}
+                  >
+                    <MapPin size={13} /> {hub.area}
+                  </button>
+                ))}
+            </div>
+          </div>
+
+          <label>Delivery address
+            <input placeholder="Flat / house no., street and neighbourhood" autoComplete="street-address" maxLength={200}
+              value={street} onChange={(event) => { setStreet(event.target.value); setPendingCoords(null); }} />
+          </label>
+          <button className="button primary wide" type="submit" disabled={setupPending || locating}>
+            {setupPending ? "Saving location…" : "Confirm location"}
+          </button>
+        </form>
+      </ShopDialog>}
+
       {preferencesOpen && <ShopDialog title="Account & preferences" close={() => setPreferencesOpen(false)}>
         <div className="profile-summary"><span className="profile-avatar">{user.name.charAt(0).toUpperCase()}</span><div><b>{user.name}</b>{!user.isEvalUser && <p>{user.email}</p>}</div></div>
-        <form onSubmit={(event) => { event.preventDefault(); void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined }); }} className="form-fields">
+        <form onSubmit={(event) => { event.preventDefault(); void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined, lat: pendingCoords?.lat, lng: pendingCoords?.lng }); }} className="form-fields">
           {profileFields()}
           <button className="button primary wide" type="submit" disabled={setupPending}>Save preferences</button>
         </form>

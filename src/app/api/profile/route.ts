@@ -1,19 +1,25 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getStore } from "@/lib/db";
-import { defaultCoordsForCity, getContextualMealBanner, normalizeCity } from "@/lib/geo";
+import { defaultCoordsForCity, getContextualMealBanner, haversineKm, normalizeCity } from "@/lib/geo";
 import { normalizeAllergenList } from "@/lib/guardrails";
 import { authenticateRequest, publicUserView } from "@/lib/request-auth";
 
-const UpdateProfileSchema = z.object({
-  name: z.string().min(1).max(80).optional(),
-  diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),
-  allergens: z.array(z.string()).optional(),
-  city: z.string().min(1).optional(),
-  street: z.string().min(1).max(200).optional(),
-  budget: z.number().positive().optional(),
-  completeSetup: z.literal(true).optional(),
-});
+const UpdateProfileSchema = z
+  .object({
+    name: z.string().min(1).max(80).optional(),
+    diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]).optional(),
+    allergens: z.array(z.string()).optional(),
+    city: z.string().min(1).optional(),
+    street: z.string().min(1).max(200).optional(),
+    lat: z.number().min(-90).max(90).optional(),
+    lng: z.number().min(-180).max(180).optional(),
+    budget: z.number().positive().optional(),
+    completeSetup: z.literal(true).optional(),
+  })
+  .refine((data) => (data.lat === undefined) === (data.lng === undefined), {
+    message: "lat and lng must be provided together",
+  });
 
 export async function GET(req: Request) {
   const store = getStore();
@@ -42,11 +48,16 @@ export async function PATCH(req: Request) {
 
   const nextCity = parsed.data.city ? normalizeCity(parsed.data.city) : user.city;
   const coords = defaultCoordsForCity(nextCity);
+  const hasExplicitCoords =
+    parsed.data.lat !== undefined &&
+    parsed.data.lng !== undefined &&
+    haversineKm(parsed.data.lat, parsed.data.lng, coords.lat, coords.lng) <= 80;
+
   const nextAddress = {
     ...user.address,
     city: nextCity,
-    lat: parsed.data.city ? coords.lat : user.address.lat,
-    lng: parsed.data.city ? coords.lng : user.address.lng,
+    lat: hasExplicitCoords ? Number(parsed.data.lat!.toFixed(6)) : parsed.data.city ? coords.lat : user.address.lat,
+    lng: hasExplicitCoords ? Number(parsed.data.lng!.toFixed(6)) : parsed.data.city ? coords.lng : user.address.lng,
     street: parsed.data.street ?? (parsed.data.city ? coords.defaultStreet : user.address.street),
   };
 

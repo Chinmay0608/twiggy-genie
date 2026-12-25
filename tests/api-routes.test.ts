@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { POST as evalTokenPost } from "@/app/api/eval/token/route";
 import { POST as mcpPost } from "@/app/mcp/route";
 import { POST as signupPost } from "@/app/api/auth/signup/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
-import { GET as profileGet } from "@/app/api/profile/route";
+import { GET as profileGet, PATCH as profilePatch } from "@/app/api/profile/route";
+import { GET as reverseLocationGet } from "@/app/api/location/reverse/route";
+import { resolveDetectedLocation } from "@/lib/geo";
 
 describe("Required HTTP & MCP endpoint contract", () => {
   it("POST /api/eval/token issues bearer token usable on /mcp and /api/profile", async () => {
@@ -103,5 +105,105 @@ describe("Required HTTP & MCP endpoint contract", () => {
     expect(loginRes.status).toBe(200);
     const loginJson = await loginRes.json();
     expect(loginJson.token).toMatch(/^tg_/);
+  });
+
+  it("resolves live GPS locations via /api/location/reverse and persists coordinates via PATCH /api/profile", async () => {
+    const inMetro = resolveDetectedLocation({
+      lat: 12.9352,
+      lng: 77.6245,
+      address: {
+        road: "80 Feet Road",
+        neighbourhood: "Koramangala 4th Block",
+        city: "Bangalore",
+      },
+    });
+    expect(inMetro).toMatchObject({
+      city: "Bengaluru",
+      street: "80 Feet Road, Koramangala 4th Block, Bangalore",
+      lat: 12.9352,
+      lng: 77.6245,
+      snapped_to_nearest: false,
+    });
+
+    const outOfHub = resolveDetectedLocation({
+      lat: 26.9124,
+      lng: 75.7873,
+      address: { road: "MI Road", city: "Jaipur" },
+    });
+    expect(outOfHub.city).toBe("Delhi");
+    expect(outOfHub.snapped_to_nearest).toBe(true);
+
+    const badReq = await reverseLocationGet(new Request("http://localhost:3000/api/location/reverse?lat=999&lng=77"));
+    expect(badReq.status).toBe(400);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          address: {
+            road: "80 Feet Road",
+            suburb: "Koramangala",
+            city: "Bengaluru",
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    try {
+      const okRes = await reverseLocationGet(
+        new Request("http://localhost:3000/api/location/reverse?lat=12.9352&lng=77.6245"),
+      );
+      expect(okRes.status).toBe(200);
+      const rev = await okRes.json();
+      expect(rev).toMatchObject({
+        city: "Bengaluru",
+        street: "80 Feet Road, Koramangala, Bengaluru",
+        lat: 12.9352,
+        lng: 77.6245,
+        source: "nominatim",
+        snapped_to_nearest: false,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const tokenRes = await evalTokenPost(
+      new Request("http://localhost:3000/api/eval/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ city: "Mumbai" }),
+      }),
+    );
+    const { token } = await tokenRes.json();
+
+    const patchBad = await profilePatch(
+      new Request("http://localhost:3000/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ city: "Bengaluru", lat: 12.9352 }),
+      }),
+    );
+    expect(patchBad.status).toBe(400);
+
+    const patchOk = await profilePatch(
+      new Request("http://localhost:3000/api/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          city: "Bengaluru",
+          street: "80 Feet Road, Koramangala 4th Block, Bengaluru",
+          lat: 12.9352,
+          lng: 77.6245,
+        }),
+      }),
+    );
+    expect(patchOk.status).toBe(200);
+    const patched = await patchOk.json();
+    expect(patched.user.city).toBe("Bengaluru");
+    expect(patched.user.address).toMatchObject({
+      city: "Bengaluru",
+      street: "80 Feet Road, Koramangala 4th Block, Bengaluru",
+      lat: 12.9352,
+      lng: 77.6245,
+    });
   });
 });

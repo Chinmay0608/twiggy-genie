@@ -109,6 +109,40 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .setup-card h1 { font-size: clamp(27px, 5vw, 38px); margin-bottom: 8px; }
 .recovery-card { width: min(100%, 440px); }
 .form-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.address-field-wrap { display: grid; gap: 6px; }
+.address-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.address-field-head label { font-size: 13px; font-weight: 650; }
+.locate-inline-btn { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--brand); }
+.locate-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 14px;
+  border-radius: 13px;
+  border: 1px solid #f0ccd6;
+  background: #fff7f9;
+  color: var(--brand);
+  text-align: left;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+.locate-card:hover:not(:disabled) { background: #fceef2; border-color: #e4a5b7; }
+.locate-card:disabled { opacity: .65; cursor: progress; }
+.locate-card-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: white;
+  border: 1px solid #f0ccd6;
+  flex: none;
+}
+.locate-card-copy { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.locate-card-copy b { font-size: 14px; color: var(--brand); }
+.locate-card-copy small { font-size: 12px; color: var(--muted); font-weight: 450; }
+.hub-area-section { display: grid; gap: 8px; }
+.hub-area-label { font-size: 12px; font-weight: 650; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
 .auth-preferences, .blocked-details { border: 1px solid var(--line); border-radius: 12px; padding: 11px 13px; font-size: 13px; color: var(--muted); }
 .auth-preferences summary, .blocked-details summary { color: var(--ink); font-weight: 650; }
 .auth-preferences[open] > div { margin-top: 13px; }
