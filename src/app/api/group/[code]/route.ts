@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { addToCart, CommerceError } from "@/lib/commerce";
+import { CommerceError, getMenu, replaceCartItems, searchRestaurants } from "@/lib/commerce";
 import { getStore } from "@/lib/db";
 import { checkDishOrderable, normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
 import { authenticateRequest } from "@/lib/request-auth";
@@ -13,14 +13,24 @@ const AddGroupItemSchema = z.object({
 });
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ code: string }> },
 ) {
   const { code } = await context.params;
   const store = getStore();
   const group = await store.getGroupOrder(code);
   if (!group) return NextResponse.json({ error: "Group order not found" }, { status: 404 });
-  return NextResponse.json({ group });
+  if (!new URL(req.url).searchParams.has("menu")) return NextResponse.json({ group });
+
+  const host = await store.getUserById(group.host_user_id);
+  if (!host) return NextResponse.json({ error: "Group host not found." }, { status: 404 });
+  if (group.city !== host.address.city) return NextResponse.json({ group, dishes: [] });
+  if (group.restaurant_id) {
+    const menu = await getMenu(store, host, { restaurant_id: group.restaurant_id });
+    return NextResponse.json({ group, dishes: menu.restaurant.is_open ? menu.safe_dishes.slice(0, 12) : [] });
+  }
+  const catalog = await searchRestaurants(store, host, { open_only: true, limit: 1 });
+  return NextResponse.json({ group, dishes: catalog.restaurants[0]?.matching_dishes ?? [] });
 }
 
 export async function POST(
@@ -29,7 +39,7 @@ export async function POST(
 ) {
   const { code } = await context.params;
   const store = getStore();
-  const group = await store.getGroupOrder(code);
+  let group = await store.getGroupOrder(code);
   if (!group) return NextResponse.json({ error: "Group order not found" }, { status: 404 });
 
   const raw = await req.json().catch(() => null);
@@ -44,11 +54,8 @@ export async function POST(
       return NextResponse.json({ error: "Only the group host can sync into their checkout cart" }, { status: 403 });
     }
     try {
-      await store.clearCart(user.id);
-      for (const item of group.items) {
-        await addToCart(store, user, { dish_id: item.dish_id, quantity: item.quantity });
-      }
-      return NextResponse.json({ ok: true, cart: await store.getCart(user.id) });
+      const cart = await replaceCartItems(store, user, group.items);
+      return NextResponse.json({ ok: true, cart });
     } catch (err) {
       if (err instanceof CommerceError) {
         return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
@@ -80,37 +87,45 @@ export async function POST(
     }
   }
 
-  if (group.restaurant_id && group.restaurant_id !== restaurant.id) {
-    return NextResponse.json(
-      { error: `Group cart is locked to ${group.restaurant_name} (${group.restaurant_id}).` },
-      { status: 409 },
-    );
+  if (restaurant.city !== group.city || (host && restaurant.city !== host.address.city)) {
+    return NextResponse.json({ error: "This restaurant does not deliver to the host’s current city." }, { status: 400 });
   }
 
-  const nextItems = [
-    ...group.items,
-    {
-      dish_id: dish.id,
-      dish_name: dish.name,
-      restaurant_id: restaurant.id,
-      restaurant_name: restaurant.name,
-      quantity: parsed.data.quantity,
-      unit_price: dish.price,
-      line_total: parsed.data.quantity * dish.price,
-      prep_minutes: dish.prep_minutes,
-      veg_type: dish.veg_type,
-      jain_friendly: dish.jain_friendly,
-      spice_level: dish.spice_level,
-      allergens: dish.allergens,
-      added_by: parsed.data.added_by,
-    },
-  ];
-
-  const updated = await store.updateGroupOrder(group.code, {
+  const item = {
+    dish_id: dish.id,
+    dish_name: dish.name,
     restaurant_id: restaurant.id,
     restaurant_name: restaurant.name,
-    items: nextItems,
-  });
+    quantity: parsed.data.quantity,
+    unit_price: dish.price,
+    line_total: parsed.data.quantity * dish.price,
+    prep_minutes: dish.prep_minutes,
+    veg_type: dish.veg_type,
+    jain_friendly: dish.jain_friendly,
+    spice_level: dish.spice_level,
+    allergens: dish.allergens,
+    added_by: parsed.data.added_by,
+  };
 
-  return NextResponse.json({ group: updated });
+  for (let attempt = 0; group && attempt < 8; attempt++) {
+    if (group.restaurant_id && group.restaurant_id !== restaurant.id) {
+      return NextResponse.json(
+        { error: "Group cart is locked to " + group.restaurant_name + "." }, { status: 409 },
+      );
+    }
+    const quantity = group.items.reduce(
+      (total, existing) => total + (existing.dish_id === dish.id ? existing.quantity : 0), item.quantity,
+    );
+    if (quantity > 50) {
+      return NextResponse.json({ error: "A group cart can hold up to 50 of one dish." }, { status: 409 });
+    }
+    const updated = await store.updateGroupOrder(group.code, {
+      restaurant_id: restaurant.id,
+      restaurant_name: restaurant.name,
+      items: [...group.items, item],
+    }, group.items.length);
+    if (updated) return NextResponse.json({ group: updated });
+    group = await store.getGroupOrder(code);
+  }
+  return NextResponse.json({ error: "The group cart changed. Try adding your dish again." }, { status: 409 });
 }

@@ -12,6 +12,7 @@ const UpdateProfileSchema = z.object({
   city: z.string().min(1).optional(),
   street: z.string().min(1).max(200).optional(),
   budget: z.number().positive().optional(),
+  completeSetup: z.literal(true).optional(),
 });
 
 export async function GET(req: Request) {
@@ -56,6 +57,7 @@ export async function PATCH(req: Request) {
     ...(parsed.data.budget !== undefined ? { budget: Math.round(parsed.data.budget) } : {}),
     city: nextCity,
     address: nextAddress,
+    ...(parsed.data.completeSetup && { needsPreferenceSetup: false }),
   });
 
   return NextResponse.json({

@@ -1,0 +1,482 @@
+{
+  "R001": {
+    "dish": "Masala Dosa",
+    "src": "/food/restaurants/R001.webp"
+  },
+  "R002": {
+    "dish": "Rava Upma",
+    "src": "/food/restaurants/R002.webp"
+  },
+  "R003": {
+    "dish": "Veg Hakka Noodles",
+    "src": "/food/restaurants/R003.webp"
+  },
+  "R004": {
+    "dish": "Paneer Biryani",
+    "src": "/food/restaurants/R004.webp"
+  },
+  "R005": {
+    "dish": "Vada Pav",
+    "src": "/food/restaurants/R005.webp"
+  },
+  "R006": {
+    "dish": "Sprouts Chaat",
+    "src": "/food/restaurants/R006.webp"
+  },
+  "R007": {
+    "dish": "Gulab Jamun",
+    "src": "/food/restaurants/R007.webp"
+  },
+  "R008": {
+    "dish": "Vada Pav",
+    "src": "/food/restaurants/R008.webp"
+  },
+  "R009": {
+    "dish": "Paneer Butter Masala",
+    "src": "/food/restaurants/R009.webp"
+  },
+  "R010": {
+    "dish": "Lemon Rice",
+    "src": "/food/restaurants/R010.webp"
+  },
+  "R011": {
+    "dish": "Schezwan Fried Rice",
+    "src": "/food/restaurants/R011.webp"
+  },
+  "R012": {
+    "dish": "Veg Dum Biryani",
+    "src": "/food/restaurants/R012.webp"
+  },
+  "R013": {
+    "dish": "Vada Pav",
+    "src": "/food/restaurants/R013.webp"
+  },
+  "R014": {
+    "dish": "Paneer Tikka Salad",
+    "src": "/food/restaurants/R014.webp"
+  },
+  "R015": {
+    "dish": "Fish Fry",
+    "src": "/food/restaurants/R015.webp"
+  },
+  "R016": {
+    "dish": "Crab Masala",
+    "src": "/food/restaurants/R016.webp"
+  },
+  "R017": {
+    "dish": "Dal Makhani",
+    "src": "/food/restaurants/R017.webp"
+  },
+  "R018": {
+    "dish": "Idli Sambar",
+    "src": "/food/restaurants/R018.webp"
+  },
+  "R019": {
+    "dish": "Chilli Paneer",
+    "src": "/food/restaurants/R019.webp"
+  },
+  "R020": {
+    "dish": "Egg Biryani",
+    "src": "/food/restaurants/R020.webp"
+  },
+  "R021": {
+    "dish": "Pav Bhaji",
+    "src": "/food/restaurants/R021.webp"
+  },
+  "R022": {
+    "dish": "Prawn Curry",
+    "src": "/food/restaurants/R022.webp"
+  },
+  "R023": {
+    "dish": "Fruit Custard",
+    "src": "/food/restaurants/R023.webp"
+  },
+  "R024": {
+    "dish": "Fish Fry",
+    "src": "/food/restaurants/R024.webp"
+  },
+  "R025": {
+    "dish": "Dal Makhani",
+    "src": "/food/restaurants/R025.webp"
+  },
+  "R026": {
+    "dish": "Medu Vada",
+    "src": "/food/restaurants/R026.webp"
+  },
+  "R027": {
+    "dish": "Schezwan Fried Rice",
+    "src": "/food/restaurants/R027.webp"
+  },
+  "R028": {
+    "dish": "Egg Biryani",
+    "src": "/food/restaurants/R028.webp"
+  },
+  "R029": {
+    "dish": "Masala Dosa",
+    "src": "/food/restaurants/R029.webp"
+  },
+  "R030": {
+    "dish": "Quinoa Salad",
+    "src": "/food/restaurants/R030.webp"
+  },
+  "R031": {
+    "dish": "Rasmalai",
+    "src": "/food/restaurants/R031.webp"
+  },
+  "R032": {
+    "dish": "Prawn Curry",
+    "src": "/food/restaurants/R032.webp"
+  },
+  "R033": {
+    "dish": "Aloo Paratha",
+    "src": "/food/restaurants/R033.webp"
+  },
+  "R034": {
+    "dish": "Rava Upma",
+    "src": "/food/restaurants/R034.webp"
+  },
+  "R035": {
+    "dish": "Chilli Paneer",
+    "src": "/food/restaurants/R035.webp"
+  },
+  "R036": {
+    "dish": "Veg Dum Biryani",
+    "src": "/food/restaurants/R036.webp"
+  },
+  "R037": {
+    "dish": "Pani Puri",
+    "src": "/food/restaurants/R037.webp"
+  },
+  "R038": {
+    "dish": "Sprouts Chaat",
+    "src": "/food/restaurants/R038.webp"
+  },
+  "R039": {
+    "dish": "Fruit Custard",
+    "src": "/food/restaurants/R039.webp"
+  },
+  "R040": {
+    "dish": "Prawn Curry",
+    "src": "/food/restaurants/R040.webp"
+  },
+  "R041": {
+    "dish": "Paneer Butter Masala",
+    "src": "/food/restaurants/R041.webp"
+  },
+  "R042": {
+    "dish": "Masala Dosa",
+    "src": "/food/restaurants/R042.webp"
+  },
+  "R043": {
+    "dish": "Aloo Paratha",
+    "src": "/food/restaurants/R043.webp"
+  },
+  "R044": {
+    "dish": "Paneer Biryani",
+    "src": "/food/restaurants/R044.webp"
+  },
+  "R045": {
+    "dish": "Pani Puri",
+    "src": "/food/restaurants/R045.webp"
+  },
+  "R046": {
+    "dish": "Millet Khichdi",
+    "src": "/food/restaurants/R046.webp"
+  },
+  "R047": {
+    "dish": "Gulab Jamun",
+    "src": "/food/restaurants/R047.webp"
+  },
+  "R048": {
+    "dish": "Fish Fry",
+    "src": "/food/restaurants/R048.webp"
+  },
+  "R049": {
+    "dish": "Paneer Butter Masala",
+    "src": "/food/restaurants/R049.webp"
+  },
+  "R050": {
+    "dish": "Pav Bhaji",
+    "src": "/food/restaurants/R050.webp"
+  },
+  "R051": {
+    "dish": "Veg Manchurian",
+    "src": "/food/restaurants/R051.webp"
+  },
+  "R052": {
+    "dish": "Paneer Biryani",
+    "src": "/food/restaurants/R052.webp"
+  },
+  "R053": {
+    "dish": "Pav Bhaji",
+    "src": "/food/restaurants/R053.webp"
+  },
+  "R054": {
+    "dish": "Millet Khichdi",
+    "src": "/food/restaurants/R054.webp"
+  },
+  "R055": {
+    "dish": "Chocolate Brownie",
+    "src": "/food/restaurants/R055.webp"
+  },
+  "R056": {
+    "dish": "Crab Masala",
+    "src": "/food/restaurants/R056.webp"
+  },
+  "R057": {
+    "dish": "Sprouts Chaat",
+    "src": "/food/restaurants/R057.webp"
+  },
+  "R058": {
+    "dish": "Medu Vada",
+    "src": "/food/restaurants/R058.webp"
+  },
+  "R059": {
+    "dish": "Veg Hakka Noodles",
+    "src": "/food/restaurants/R059.webp"
+  },
+  "R060": {
+    "dish": "Egg Biryani",
+    "src": "/food/restaurants/R060.webp"
+  },
+  "R061": {
+    "dish": "Bhel Puri",
+    "src": "/food/restaurants/R061.webp"
+  },
+  "R062": {
+    "dish": "Quinoa Salad",
+    "src": "/food/restaurants/R062.webp"
+  },
+  "R063": {
+    "dish": "Gulab Jamun",
+    "src": "/food/restaurants/R063.webp"
+  },
+  "R064": {
+    "dish": "Lemon Rice",
+    "src": "/food/restaurants/R064.webp"
+  },
+  "R065": {
+    "dish": "Dal Makhani",
+    "src": "/food/restaurants/R065.webp"
+  },
+  "R066": {
+    "dish": "Medu Vada",
+    "src": "/food/restaurants/R066.webp"
+  },
+  "R067": {
+    "dish": "Veg Hakka Noodles",
+    "src": "/food/restaurants/R067.webp"
+  },
+  "R068": {
+    "dish": "Paneer Biryani",
+    "src": "/food/restaurants/R068.webp"
+  },
+  "R069": {
+    "dish": "Pani Puri",
+    "src": "/food/restaurants/R069.webp"
+  },
+  "R070": {
+    "dish": "Millet Khichdi",
+    "src": "/food/restaurants/R070.webp"
+  },
+  "R071": {
+    "dish": "Medu Vada",
+    "src": "/food/restaurants/R071.webp"
+  },
+  "R072": {
+    "dish": "Fish Fry",
+    "src": "/food/restaurants/R072.webp"
+  },
+  "R073": {
+    "dish": "Chole Bhature",
+    "src": "/food/restaurants/R073.webp"
+  },
+  "R074": {
+    "dish": "Rava Upma",
+    "src": "/food/restaurants/R074.webp"
+  },
+  "R075": {
+    "dish": "Veg Manchurian",
+    "src": "/food/restaurants/R075.webp"
+  },
+  "R076": {
+    "dish": "Veg Dum Biryani",
+    "src": "/food/restaurants/R076.webp"
+  },
+  "R077": {
+    "dish": "Bhel Puri",
+    "src": "/food/restaurants/R077.webp"
+  },
+  "R078": {
+    "dish": "Dal Makhani",
+    "src": "/food/restaurants/R078.webp"
+  },
+  "R079": {
+    "dish": "Chocolate Brownie",
+    "src": "/food/restaurants/R079.webp"
+  },
+  "R080": {
+    "dish": "Crab Masala",
+    "src": "/food/restaurants/R080.webp"
+  },
+  "R081": {
+    "dish": "Chole Bhature",
+    "src": "/food/restaurants/R081.webp"
+  },
+  "R082": {
+    "dish": "Idli Sambar",
+    "src": "/food/restaurants/R082.webp"
+  },
+  "R083": {
+    "dish": "Chilli Paneer",
+    "src": "/food/restaurants/R083.webp"
+  },
+  "R084": {
+    "dish": "Hyderabadi Chicken Biryani",
+    "src": "/food/restaurants/R084.webp"
+  },
+  "R085": {
+    "dish": "Masala Dosa",
+    "src": "/food/restaurants/R085.webp"
+  },
+  "R086": {
+    "dish": "Paneer Tikka Salad",
+    "src": "/food/restaurants/R086.webp"
+  },
+  "R087": {
+    "dish": "Rasmalai",
+    "src": "/food/restaurants/R087.webp"
+  },
+  "R088": {
+    "dish": "Veg Thali",
+    "src": "/food/restaurants/R088.webp"
+  },
+  "R089": {
+    "dish": "Chole Bhature",
+    "src": "/food/restaurants/R089.webp"
+  },
+  "R090": {
+    "dish": "Idli Sambar",
+    "src": "/food/restaurants/R090.webp"
+  },
+  "R091": {
+    "dish": "Veg Manchurian",
+    "src": "/food/restaurants/R091.webp"
+  },
+  "R092": {
+    "dish": "Veg Manchurian",
+    "src": "/food/restaurants/R092.webp"
+  },
+  "R093": {
+    "dish": "Pav Bhaji",
+    "src": "/food/restaurants/R093.webp"
+  },
+  "R094": {
+    "dish": "Paneer Tikka Salad",
+    "src": "/food/restaurants/R094.webp"
+  },
+  "R095": {
+    "dish": "Gulab Jamun",
+    "src": "/food/restaurants/R095.webp"
+  },
+  "R096": {
+    "dish": "Crab Masala",
+    "src": "/food/restaurants/R096.webp"
+  },
+  "R097": {
+    "dish": "Aloo Paratha",
+    "src": "/food/restaurants/R097.webp"
+  },
+  "R098": {
+    "dish": "Idli Sambar",
+    "src": "/food/restaurants/R098.webp"
+  },
+  "R099": {
+    "dish": "Veg Thali",
+    "src": "/food/restaurants/R099.webp"
+  },
+  "R100": {
+    "dish": "Hyderabadi Chicken Biryani",
+    "src": "/food/restaurants/R100.webp"
+  },
+  "R101": {
+    "dish": "Bhel Puri",
+    "src": "/food/restaurants/R101.webp"
+  },
+  "R102": {
+    "dish": "Sprouts Chaat",
+    "src": "/food/restaurants/R102.webp"
+  },
+  "R103": {
+    "dish": "Chocolate Brownie",
+    "src": "/food/restaurants/R103.webp"
+  },
+  "R104": {
+    "dish": "Veg Thali",
+    "src": "/food/restaurants/R104.webp"
+  },
+  "R105": {
+    "dish": "Paneer Butter Masala",
+    "src": "/food/restaurants/R105.webp"
+  },
+  "R106": {
+    "dish": "Paneer Tikka Salad",
+    "src": "/food/restaurants/R106.webp"
+  },
+  "R107": {
+    "dish": "Schezwan Fried Rice",
+    "src": "/food/restaurants/R107.webp"
+  },
+  "R108": {
+    "dish": "Hyderabadi Chicken Biryani",
+    "src": "/food/restaurants/R108.webp"
+  },
+  "R109": {
+    "dish": "Bhel Puri",
+    "src": "/food/restaurants/R109.webp"
+  },
+  "R110": {
+    "dish": "Quinoa Salad",
+    "src": "/food/restaurants/R110.webp"
+  },
+  "R111": {
+    "dish": "Rasmalai",
+    "src": "/food/restaurants/R111.webp"
+  },
+  "R112": {
+    "dish": "Prawn Curry",
+    "src": "/food/restaurants/R112.webp"
+  },
+  "R113": {
+    "dish": "Chole Bhature",
+    "src": "/food/restaurants/R113.webp"
+  },
+  "R114": {
+    "dish": "Lemon Rice",
+    "src": "/food/restaurants/R114.webp"
+  },
+  "R115": {
+    "dish": "Veg Hakka Noodles",
+    "src": "/food/restaurants/R115.webp"
+  },
+  "R116": {
+    "dish": "Veg Dum Biryani",
+    "src": "/food/restaurants/R116.webp"
+  },
+  "R117": {
+    "dish": "Vada Pav",
+    "src": "/food/restaurants/R117.webp"
+  },
+  "R118": {
+    "dish": "Millet Khichdi",
+    "src": "/food/restaurants/R118.webp"
+  },
+  "R119": {
+    "dish": "Fruit Custard",
+    "src": "/food/restaurants/R119.webp"
+  },
+  "R120": {
+    "dish": "Chilli Paneer",
+    "src": "/food/restaurants/R120.webp"
+  }
+}

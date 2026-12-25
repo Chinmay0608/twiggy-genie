@@ -7,9 +7,12 @@ import type {
   GroupOrderSession,
   OrderConfirmation,
   OrderRecord,
+  PasswordReset,
   Restaurant,
   UserProfile,
 } from "./types";
+
+type OrderState = Pick<OrderRecord, "status" | "manual_stage_offset">;
 
 export interface TwiggyStore {
   ensureSeeded(): Promise<void>;
@@ -25,8 +28,12 @@ export interface TwiggyStore {
   getUserByEmail(email: string): Promise<UserProfile | null>;
   updateUser(id: string, patch: Partial<UserProfile>): Promise<UserProfile | null>;
 
+  setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean>;
+  clearPasswordReset(id: string, tokenHash: string): Promise<void>;
+  consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean>;
+
   getCart(userId: string): Promise<Cart>;
-  saveCart(cart: Cart): Promise<void>;
+  saveCart(cart: Cart, expectedUpdatedAt: string): Promise<boolean>;
   clearCart(userId: string, expectedUpdatedAt?: string): Promise<void>;
 
   createConfirmation(conf: OrderConfirmation): Promise<void>;
@@ -36,24 +43,30 @@ export interface TwiggyStore {
   createOrder(order: OrderRecord): Promise<boolean>;
   getOrder(orderId: string): Promise<OrderRecord | null>;
   listOrdersByUser(userId: string): Promise<OrderRecord[]>;
-  updateOrder(orderId: string, patch: Partial<OrderRecord>): Promise<OrderRecord | null>;
+  updateOrder(orderId: string, patch: Partial<OrderRecord>, expected?: OrderState): Promise<OrderRecord | null>;
 
   createGroupOrder(group: GroupOrderSession): Promise<void>;
   getGroupOrder(code: string): Promise<GroupOrderSession | null>;
-  updateGroupOrder(code: string, patch: Partial<GroupOrderSession>): Promise<GroupOrderSession | null>;
+  updateGroupOrder(code: string, patch: Partial<GroupOrderSession>, expectedSize: number): Promise<GroupOrderSession | null>;
 }
 
 const seedRestaurants = restaurantsData as Restaurant[];
 const seedDishes = dishesData as Dish[];
 
-function emptyCart(userId: string): Cart {
+const INITIAL_CART_TIMESTAMP = new Date(0).toISOString();
+
+export function nextCartTimestamp(previous: string): string {
+  return new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
+}
+
+function emptyCart(userId: string, updatedAt = INITIAL_CART_TIMESTAMP): Cart {
   return {
     user_id: userId,
     restaurant_id: null,
     restaurant_name: null,
     items: [],
     subtotal: 0,
-    updated_at: new Date().toISOString(),
+    updated_at: updatedAt,
   };
 }
 
@@ -127,17 +140,43 @@ class MemoryTwiggyStore implements TwiggyStore {
     return structuredClone(updated);
   }
 
+  async setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean> {
+    const user = this.users.get(id);
+    if (!user?.passwordHash || (user.passwordReset && user.passwordReset.requestedAt > cooldownCutoff)) return false;
+    user.passwordReset = structuredClone(reset);
+    return true;
+  }
+
+  async clearPasswordReset(id: string, tokenHash: string): Promise<void> {
+    const user = this.users.get(id);
+    if (user?.passwordReset?.tokenHash === tokenHash) delete user.passwordReset;
+  }
+
+  async consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean> {
+    const user = this.users.get(id);
+    if (!user?.passwordReset || user.passwordReset.expiresAt <= now || user.passwordReset.tokenHash !== tokenHash) return false;
+    delete user.passwordReset;
+    user.passwordHash = passwordHash;
+    user.sessionVersion = (user.sessionVersion ?? 0) + 1;
+    user.updatedAt = new Date(now).toISOString();
+    return true;
+  }
+
   async getCart(userId: string): Promise<Cart> {
     return structuredClone(this.carts.get(userId) ?? emptyCart(userId));
   }
 
-  async saveCart(cart: Cart): Promise<void> {
+  async saveCart(cart: Cart, expectedUpdatedAt: string): Promise<boolean> {
+    const current = this.carts.get(cart.user_id)?.updated_at ?? INITIAL_CART_TIMESTAMP;
+    if (current !== expectedUpdatedAt) return false;
     this.carts.set(cart.user_id, structuredClone(cart));
+    return true;
   }
 
   async clearCart(userId: string, expectedUpdatedAt?: string): Promise<void> {
-    if (expectedUpdatedAt && this.carts.get(userId)?.updated_at !== expectedUpdatedAt) return;
-    this.carts.set(userId, emptyCart(userId));
+    const current = this.carts.get(userId)?.updated_at ?? INITIAL_CART_TIMESTAMP;
+    if (expectedUpdatedAt && current !== expectedUpdatedAt) return;
+    this.carts.set(userId, emptyCart(userId, nextCartTimestamp(current)));
   }
 
   async createConfirmation(conf: OrderConfirmation): Promise<void> {
@@ -175,9 +214,11 @@ class MemoryTwiggyStore implements TwiggyStore {
       .map((o) => structuredClone(o));
   }
 
-  async updateOrder(orderId: string, patch: Partial<OrderRecord>): Promise<OrderRecord | null> {
+  async updateOrder(orderId: string, patch: Partial<OrderRecord>, expected?: OrderState): Promise<OrderRecord | null> {
     const existing = this.orders.get(orderId);
-    if (!existing) return null;
+    if (!existing || (expected && (
+      existing.status !== expected.status || existing.manual_stage_offset !== expected.manual_stage_offset
+    ))) return null;
     const updated: OrderRecord = {
       ...existing,
       ...patch,
@@ -196,9 +237,9 @@ class MemoryTwiggyStore implements TwiggyStore {
     return g ? structuredClone(g) : null;
   }
 
-  async updateGroupOrder(code: string, patch: Partial<GroupOrderSession>): Promise<GroupOrderSession | null> {
+  async updateGroupOrder(code: string, patch: Partial<GroupOrderSession>, expectedSize: number): Promise<GroupOrderSession | null> {
     const existing = this.groups.get(code.toUpperCase());
-    if (!existing) return null;
+    if (!existing || existing.items.length !== expectedSize) return null;
     const updated: GroupOrderSession = {
       ...existing,
       ...patch,
@@ -350,6 +391,37 @@ class MongoTwiggyStore implements TwiggyStore {
     return res ?? null;
   }
 
+  async setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean> {
+    const db = await this.db();
+    const result = await db.collection<UserProfile>("users").updateOne({
+      id, passwordHash: { $type: "string" },
+      $or: [
+        { passwordReset: { $exists: false } },
+        { "passwordReset.requestedAt": { $lte: cooldownCutoff } },
+      ],
+    }, { $set: { passwordReset: reset } });
+    return result.modifiedCount === 1;
+  }
+
+  async clearPasswordReset(id: string, tokenHash: string): Promise<void> {
+    const db = await this.db();
+    await db.collection<UserProfile>("users").updateOne(
+      { id, "passwordReset.tokenHash": tokenHash }, { $unset: { passwordReset: "" } },
+    );
+  }
+
+  async consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean> {
+    const db = await this.db();
+    const result = await db.collection<UserProfile>("users").updateOne({
+      id, "passwordReset.tokenHash": tokenHash, "passwordReset.expiresAt": { $gt: now },
+    }, {
+      $set: { passwordHash, updatedAt: new Date(now).toISOString() },
+      $unset: { passwordReset: "" },
+      $inc: { sessionVersion: 1 },
+    });
+    return result.modifiedCount === 1;
+  }
+
   async getCart(userId: string): Promise<Cart> {
     await this.ensureSeeded();
     const db = await this.db();
@@ -357,26 +429,32 @@ class MongoTwiggyStore implements TwiggyStore {
     return doc ?? emptyCart(userId);
   }
 
-  async saveCart(cart: Cart): Promise<void> {
+  async saveCart(cart: Cart, expectedUpdatedAt: string): Promise<boolean> {
     await this.ensureSeeded();
     const db = await this.db();
-    await db.collection<Cart>("carts").updateOne(
-      { user_id: cart.user_id },
-      { $set: cart },
-      { upsert: true },
-    );
+    try {
+      const result = await db.collection<Cart>("carts").updateOne(
+        { user_id: cart.user_id, updated_at: expectedUpdatedAt },
+        { $set: cart },
+        { upsert: expectedUpdatedAt === INITIAL_CART_TIMESTAMP },
+      );
+      return result.matchedCount > 0 || result.upsertedCount > 0;
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === 11000) return false;
+      throw error;
+    }
   }
 
   async clearCart(userId: string, expectedUpdatedAt?: string): Promise<void> {
-    if (!expectedUpdatedAt) {
-      await this.saveCart(emptyCart(userId));
+    if (expectedUpdatedAt) {
+      await this.saveCart(emptyCart(userId, nextCartTimestamp(expectedUpdatedAt)), expectedUpdatedAt);
       return;
     }
-    const db = await this.db();
-    await db.collection<Cart>("carts").updateOne(
-      { user_id: userId, updated_at: expectedUpdatedAt },
-      { $set: emptyCart(userId) },
-    );
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const current = await this.getCart(userId);
+      if (await this.saveCart(emptyCart(userId, nextCartTimestamp(current.updated_at)), current.updated_at)) return;
+    }
+    throw new Error("The cart changed while it was being cleared.");
   }
 
   async createConfirmation(conf: OrderConfirmation): Promise<void> {
@@ -429,11 +507,14 @@ class MongoTwiggyStore implements TwiggyStore {
       .toArray();
   }
 
-  async updateOrder(orderId: string, patch: Partial<OrderRecord>): Promise<OrderRecord | null> {
+  async updateOrder(orderId: string, patch: Partial<OrderRecord>, expected?: OrderState): Promise<OrderRecord | null> {
     await this.ensureSeeded();
     const db = await this.db();
     const res = await db.collection<OrderRecord>("orders").findOneAndUpdate(
-      { order_id: orderId },
+      {
+        order_id: orderId,
+        ...(expected ? { status: expected.status, manual_stage_offset: expected.manual_stage_offset } : {}),
+      },
       { $set: { ...patch, updated_at: new Date().toISOString() } },
       { returnDocument: "after", projection: { _id: 0 } },
     );
@@ -454,11 +535,11 @@ class MongoTwiggyStore implements TwiggyStore {
       .findOne({ code: code.toUpperCase() }, { projection: { _id: 0 } });
   }
 
-  async updateGroupOrder(code: string, patch: Partial<GroupOrderSession>): Promise<GroupOrderSession | null> {
+  async updateGroupOrder(code: string, patch: Partial<GroupOrderSession>, expectedSize: number): Promise<GroupOrderSession | null> {
     await this.ensureSeeded();
     const db = await this.db();
     const res = await db.collection<GroupOrderSession>("group_orders").findOneAndUpdate(
-      { code: code.toUpperCase() },
+      { code: code.toUpperCase(), items: { $size: expectedSize } },
       { $set: { ...patch, updated_at: new Date().toISOString() } },
       { returnDocument: "after", projection: { _id: 0 } },
     );

@@ -42,11 +42,8 @@ export async function syncOrderLifecycle(
   }
 
   const targetStatus = LIFECYCLE_STAGES[targetIdx];
-  if (targetStatus === order.status) {
-    return order;
-  }
-
   const currentIdx = Math.max(0, LIFECYCLE_STAGES.indexOf(order.status));
+  if (targetIdx <= currentIdx) return order;
   const newHistory = [...order.status_history];
   for (let i = currentIdx + 1; i <= targetIdx; i++) {
     const st = LIFECYCLE_STAGES[i];
@@ -64,8 +61,8 @@ export async function syncOrderLifecycle(
   const updated = await store.updateOrder(order.order_id, {
     status: targetStatus,
     status_history: newHistory,
-  });
-  return updated ?? { ...order, status: targetStatus, status_history: newHistory };
+  }, order);
+  return updated ?? (await store.getOrder(order.order_id)) ?? order;
 }
 
 export async function advanceOrderStageManually(
@@ -93,6 +90,6 @@ export async function advanceOrderStageManually(
     status: nextStatus,
     status_history: history,
     manual_stage_offset: current.manual_stage_offset + 1,
-  });
-  return updated ?? { ...current, status: nextStatus, status_history: history };
+  }, current);
+  return updated ?? (await store.getOrder(order.order_id)) ?? current;
 }

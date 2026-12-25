@@ -113,3 +113,13 @@ Per Round 2 rules, AI assistance was used during engineering and documented tran
 * **Human Review & Verification:** Reviewed and verified all guardrail logic (`src/lib/guardrails.ts`, `src/lib/commerce.ts`), MongoDB schema/indexing (`src/lib/db.ts`), prompt-injection sanitization against all 120 dataset restaurants, Vitest test assertions, and production Next.js build output.
 
 * **Codex assistance:** Audited the first draft, added MCP output schemas, hardened checkout, implemented fallback cart edits, and updated eval scoring and regression tests.
+
+### Account recovery
+
+Set the following environment variables to enable email delivery for **Forgot password?**:
+
+- Set **NEXT_PUBLIC_APP_URL** to the deployed HTTPS origin or a local loopback URL for testing.
+- Set **RESEND_API_KEY** to a Resend sending key.
+- Set **PASSWORD_RESET_FROM_EMAIL** to an address on the verified sending domain.
+
+Reset links expire after 30 minutes, are usable once, and changing a password invalidates the account’s previous sessions. New web accounts save delivery details and food preferences in a short setup step after sign-up.

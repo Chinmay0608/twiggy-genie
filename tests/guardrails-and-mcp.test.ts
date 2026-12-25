@@ -73,7 +73,8 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
       code: "DIET_VIOLATION",
     });
 
-    const { user: eggUser } = await createEvalOrSignupUser(store, { diet: "eggetarian", city: "Delhi" });
+    const eggRestaurant = (await store.getRestaurantById(eggDish.restaurant_id))!;
+    const { user: eggUser } = await createEvalOrSignupUser(store, { diet: "eggetarian", city: eggRestaurant.city });
     await expect(addToCart(store, eggUser, { dish_id: nonVegDish.id })).rejects.toMatchObject({
       code: "DIET_VIOLATION",
     });

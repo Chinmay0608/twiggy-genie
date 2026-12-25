@@ -23,7 +23,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
     }
 
-    const token = signToken(user.id);
+    const token = signToken(user.id, user.sessionVersion);
     const res = NextResponse.json({ token, user: publicUserView(user) });
     res.cookies.set("twiggy_token", token, {
       httpOnly: true,

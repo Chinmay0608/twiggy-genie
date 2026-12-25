@@ -12,7 +12,7 @@ const EvalTokenSchema = z.object({
 
 export async function POST(req: Request) {
   try {
-    const raw = await req.json().catch(() => ({}));
+    const raw = req.body ? await req.json().catch(() => null) : {};
     const parsed = EvalTokenSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json(

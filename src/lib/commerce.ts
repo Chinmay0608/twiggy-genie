@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { computeCartHash } from "./auth";
-import type { TwiggyStore } from "./db";
+import { nextCartTimestamp, type TwiggyStore } from "./db";
 import { computeDeliveryEta, normalizeCity } from "./geo";
 import {
   HIGH_VALUE_THRESHOLD_INR,
@@ -12,7 +12,6 @@ import {
 import { syncOrderLifecycle } from "./simulator";
 import type {
   Cart,
-  CartItem,
   Dish,
   OrderConfirmation,
   OrderRecord,
@@ -246,17 +245,36 @@ export async function getMenu(
   };
 }
 
-export async function addToCart(
+type AddCartParams = {
+  dish_id: string;
+  quantity?: number;
+  replace_cart?: boolean;
+  replace_dish_id?: string;
+  max_total?: number;
+};
+
+export async function addToCart(store: TwiggyStore, user: UserProfile, params: AddCartParams) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const cart = await store.getCart(user.id);
+    const result = await prepareCartAddition(store, user, cart, params);
+    if (await store.saveCart(result.cart, cart.updated_at)) return result;
+    if (params.replace_dish_id) break;
+  }
+  throw new CommerceError("CART_MODIFIED", "The cart changed. Try adding the dish again.", 409);
+}
+
+function ensureDeliveryCity(user: UserProfile, restaurant: Restaurant) {
+  if (normalizeCity(user.address.city) !== normalizeCity(restaurant.city)) {
+    throw new CommerceError("OUTSIDE_DELIVERY_CITY", "This restaurant does not deliver to your current city.");
+  }
+}
+
+async function prepareCartAddition(
   store: TwiggyStore,
   user: UserProfile,
-  params: {
-    dish_id: string;
-    quantity?: number;
-    replace_cart?: boolean;
-    replace_dish_id?: string;
-    max_total?: number;
-  },
-): Promise<{ cart: Cart; pricing: ReturnType<typeof calculatePricing>; added: CartItem }> {
+  currentCart: Cart,
+  params: AddCartParams,
+) {
   const qty = params.quantity ?? 1;
   if (!Number.isInteger(qty) || qty < 1 || qty > 50) {
     throw new CommerceError("INVALID_QUANTITY", "Quantity must be a whole number between 1 and 50.", 400);
@@ -287,7 +305,7 @@ export async function addToCart(
     });
   }
 
-  const currentCart = await store.getCart(user.id);
+  ensureDeliveryCity(user, restaurant);
   let items = [...currentCart.items];
   if (params.replace_dish_id) {
     const replaced = items.find((item) => item.dish_id === params.replace_dish_id);
@@ -348,15 +366,35 @@ export async function addToCart(
     restaurant_name: restaurant.name,
     items,
     subtotal,
-    updated_at: new Date().toISOString(),
+    updated_at: nextCartTimestamp(currentCart.updated_at),
   };
-  await store.saveCart(nextCart);
   const added = nextCart.items.find((i) => i.dish_id === dish.id)!;
   return {
     cart: nextCart,
     pricing,
     added,
   };
+}
+
+export async function replaceCartItems(
+  store: TwiggyStore,
+  user: UserProfile,
+  items: Array<{ dish_id: string; quantity: number }>,
+) {
+  if (!items.length) throw new CommerceError("EMPTY_GROUP_CART", "The shared cart has no items.");
+  const previous = await store.getCart(user.id);
+  let cart: Cart = {
+    user_id: user.id, restaurant_id: null, restaurant_name: null,
+    items: [], subtotal: 0, updated_at: previous.updated_at,
+  };
+  for (const item of items) {
+    const result = await prepareCartAddition(store, user, cart, item);
+    cart = result.cart;
+  }
+  if (!await store.saveCart(cart, previous.updated_at)) {
+    throw new CommerceError("CART_MODIFIED", "Your cart changed during the sync. Try again.", 409);
+  }
+  return cart;
 }
 
 export async function updateCartItemQuantity(
@@ -383,6 +421,7 @@ export async function updateCartItemQuantity(
     if (!dish || !restaurant) throw new CommerceError("DISH_NOT_FOUND", "This dish is no longer available.", 404);
     const verdict = checkDishOrderable(user, dish, restaurant);
     if (!verdict.allowed) throw new CommerceError(verdict.code!, verdict.reason!);
+    ensureDeliveryCity(user, restaurant);
   }
 
   const items = [...cart.items];
@@ -407,9 +446,11 @@ export async function updateCartItemQuantity(
     restaurant_name: items.length > 0 ? cart.restaurant_name : null,
     items,
     subtotal,
-    updated_at: new Date().toISOString(),
+    updated_at: nextCartTimestamp(cart.updated_at),
   };
-  await store.saveCart(nextCart);
+  if (!await store.saveCart(nextCart, cart.updated_at)) {
+    throw new CommerceError("CART_MODIFIED", "Your cart changed. Review it and try again.", 409);
+  }
   return { cart: nextCart, pricing };
 }
 
@@ -457,6 +498,7 @@ async function revalidateCartSafety(store: TwiggyStore, user: UserProfile, cart:
     );
   }
 
+  ensureDeliveryCity(user, restaurant);
   const profile = {
     diet: normalizeDiet(user.diet),
     allergens: normalizeAllergenList(user.allergens),
@@ -688,26 +730,21 @@ export async function trackOrder(store: TwiggyStore, user: UserProfile, orderId:
 }
 
 export async function cancelOrder(store: TwiggyStore, user: UserProfile, orderId: string): Promise<OrderRecord> {
-  const order = await trackOrder(store, user, orderId);
-  if (order.status === "CANCELLED") {
-    return order;
+  let order = await trackOrder(store, user, orderId);
+  while (order.status === "PLACED" || order.status === "ACCEPTED") {
+    const history = [
+      ...order.status_history,
+      { status: "CANCELLED" as const, at: new Date().toISOString(), note: "Cancelled by user." },
+    ];
+    const updated = await store.updateOrder(order.order_id, { status: "CANCELLED", status_history: history }, order);
+    if (updated) return updated;
+    order = await trackOrder(store, user, orderId);
   }
-  if (order.status !== "PLACED" && order.status !== "ACCEPTED") {
-    throw new CommerceError(
-      "CANNOT_CANCEL_ORDER",
-      `Order ${order.order_id} is already "${order.status}" and can no longer be cancelled.`,
-      400,
-      { status: order.status },
-    );
-  }
-
-  const history = [
-    ...order.status_history,
-    { status: "CANCELLED" as const, at: new Date().toISOString(), note: "Cancelled by user." },
-  ];
-  const updated = await store.updateOrder(order.order_id, {
-    status: "CANCELLED",
-    status_history: history,
-  });
-  return updated ?? { ...order, status: "CANCELLED", status_history: history };
+  if (order.status === "CANCELLED") return order;
+  throw new CommerceError(
+    "CANNOT_CANCEL_ORDER",
+    "Order " + order.order_id + " is already " + order.status + " and can no longer be cancelled.",
+    400,
+    { status: order.status },
+  );
 }

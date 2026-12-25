@@ -11,14 +11,18 @@ export async function authenticateRequest(
 ): Promise<UserProfile | null> {
   const token = extractBearerOrCookieToken(req);
   if (!token) return null;
-  const userId = verifyToken(token);
-  if (!userId) return null;
-  return store.getUserById(userId);
+  const session = verifyToken(token);
+  if (!session) return null;
+  const user = await store.getUserById(session.sub);
+  return user && (user.sessionVersion ?? 0) === (session.version ?? 0) ? user : null;
 }
 
 export function publicUserView(user: UserProfile) {
-  const { passwordHash: _pw, ...rest } = user;
-  return rest;
+  const profile = { ...user };
+  delete profile.passwordHash;
+  delete profile.passwordReset;
+  delete profile.sessionVersion;
+  return profile;
 }
 
 export async function createEvalOrSignupUser(
@@ -33,6 +37,7 @@ export async function createEvalOrSignupUser(
     budget?: number;
     street?: string;
     isEvalUser?: boolean;
+    needsPreferenceSetup?: boolean;
   },
 ): Promise<{ user: UserProfile; token: string }> {
   const id = `usr_${crypto.randomBytes(10).toString("hex")}`;
@@ -67,6 +72,7 @@ export async function createEvalOrSignupUser(
       recent_dish_ids: [],
     },
     isEvalUser: Boolean(input.isEvalUser),
+    ...(input.needsPreferenceSetup && { needsPreferenceSetup: true }),
     createdAt: nowIso,
     updatedAt: nowIso,
   };

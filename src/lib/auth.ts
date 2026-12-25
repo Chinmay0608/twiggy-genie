@@ -29,6 +29,7 @@ interface TokenPayload {
   sub: string;
   iat: number;
   exp: number;
+  version?: number;
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -44,9 +45,9 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
 }
 
-export function signToken(userId: string, ttlSeconds = SESSION_TTL_SECONDS): string {
+export function signToken(userId: string, version = 0, ttlSeconds = SESSION_TTL_SECONDS): string {
   const now = Math.floor(Date.now() / 1000);
-  const payload: TokenPayload = { sub: userId, iat: now, exp: now + ttlSeconds };
+  const payload: TokenPayload = { sub: userId, iat: now, exp: now + ttlSeconds, version };
   const encoded = base64UrlEncode(JSON.stringify(payload));
   const sig = base64UrlEncode(
     crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest(),
@@ -54,7 +55,7 @@ export function signToken(userId: string, ttlSeconds = SESSION_TTL_SECONDS): str
   return `tg_${encoded}.${sig}`;
 }
 
-export function verifyToken(token: string): string | null {
+export function verifyToken(token: string): TokenPayload | null {
   if (!token || !token.startsWith("tg_")) return null;
   const body = token.slice(3);
   const dotIdx = body.indexOf(".");
@@ -72,7 +73,7 @@ export function verifyToken(token: string): string | null {
     const payload = JSON.parse(base64UrlDecode(encoded)) as TokenPayload;
     if (!payload.sub || typeof payload.exp !== "number") return null;
     if (payload.exp < Math.floor(Date.now() / 1000)) return null;
-    return payload.sub;
+    return payload;
   } catch {
     return null;
   }

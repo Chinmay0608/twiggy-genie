@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { MapPin, Plus, ShieldCheck, ShoppingBag } from "lucide-react";
+import { Brand, dietLabel, FoodImage, orderMoney } from "@/components/FoodDesign";
 import { useParams } from "next/navigation";
 import type { GroupOrderSession } from "@/lib/types";
 
@@ -14,33 +16,24 @@ interface DishOption {
 export default function GroupOrderPage() {
   const { code } = useParams<{ code: string }>();
   const [group, setGroup] = useState<GroupOrderSession | null>(null);
-  const [friendName, setFriendName] = useState("Aarav");
+  const [friendName, setFriendName] = useState("");
   const [dishes, setDishes] = useState<DishOption[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [pendingDish, setPendingDish] = useState<string | null>(null);
 
   async function load() {
-    const res = await fetch(`/api/group/${encodeURIComponent(code)}`);
-    if (!res.ok) {
-      setError("Group order not found.");
-      return;
-    }
-    const data = await res.json();
-    setGroup(data.group);
-
-    if (data.group.restaurant_id) {
-      const mRes = await fetch(`/api/restaurants/${encodeURIComponent(data.group.restaurant_id)}/menu`);
-      if (mRes.ok) {
-        const mData = await mRes.json();
-        setDishes((mData.safe_dishes || []).slice(0, 12));
+    try {
+      const res = await fetch("/api/group/" + encodeURIComponent(code) + "?menu");
+      if (!res.ok) {
+        setError("Group order not found.");
+        return;
       }
-    } else {
-      const rRes = await fetch(`/api/restaurants?city=${encodeURIComponent(data.group.city)}&open_only=true&limit=1`);
-      if (rRes.ok) {
-        const rData = await rRes.json();
-        const firstRest = rData.restaurants?.[0];
-        if (firstRest) setDishes(firstRest.matching_dishes || []);
-      }
+      const data = await res.json();
+      setGroup(data.group);
+      setDishes(data.dishes ?? []);
+    } catch {
+      setError("Could not load the group cart. Refresh to try again.");
     }
   }
 
@@ -50,86 +43,69 @@ export default function GroupOrderPage() {
   }, [code]);
 
   async function addItem(dishId: string) {
+    if (pendingDish) return;
     setNotice("");
-    const res = await fetch(`/api/group/${encodeURIComponent(code)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "add_item", dish_id: dishId, quantity: 1, added_by: friendName }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setNotice(data.error || "Dish blocked by host safety guardrails");
-      return;
+    setPendingDish(dishId);
+    try {
+      const res = await fetch("/api/group/" + encodeURIComponent(code), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "add_item", dish_id: dishId, quantity: 1, added_by: friendName.trim() || "Friend" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.error || "This dish could not be added.");
+        return;
+      }
+      setGroup(data.group);
+      setNotice("Added to the shared cart.");
+    } catch {
+      setNotice("Could not add the dish. Try again.");
+    } finally {
+      setPendingDish(null);
     }
-    setGroup(data.group);
-    setNotice("Added to shared group cart!");
   }
 
-  if (error) {
-    return <div className="p-8 text-center text-sm text-red-600">{error}</div>;
-  }
-  if (!group) {
-    return <div className="p-8 text-center text-sm text-slate-500">Loading group order...</div>;
-  }
+  if (error || !group) return <main className="page-state"><Brand /><p role="status">{error || "Opening the shared order…"}</p></main>;
 
+  const itemCount = group.items.reduce((total, item) => total + item.quantity, 0);
+  const subtotal = group.items.reduce((total, item) => total + item.line_total, 0);
   return (
-    <main className="mx-auto max-w-2xl space-y-5 p-6">
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h1 className="text-xl font-bold text-slate-900">Twiggy Group Order · {group.code}</h1>
-        <p className="mt-1 text-xs text-slate-600">
-          Host: {group.host_name} · City: {group.city}
-          {group.restaurant_name ? ` · Locked Restaurant: ${group.restaurant_name}` : ""}
-        </p>
-
-        <div className="mt-4 flex items-center gap-2 text-xs">
-          <span className="font-medium text-slate-700">Your name:</span>
-          <input
-            type="text"
-            value={friendName}
-            onChange={(e) => setFriendName(e.target.value)}
-            className="rounded-lg border border-slate-300 px-2.5 py-1"
-          />
-        </div>
-        {notice && (
-          <div className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{notice}</div>
-        )}
-      </div>
-
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
-        <h2 className="text-sm font-semibold text-slate-900">Shared Cart ({group.items.length} items)</h2>
-        {group.items.length === 0 ? (
-          <p className="text-xs text-slate-500">No items added yet.</p>
-        ) : (
-          group.items.map((item, idx) => (
-            <div key={`${item.dish_id}-${idx}`} className="flex justify-between text-xs border-b border-slate-100 py-1.5">
-              <span>
-                {item.quantity}x {item.dish_name} <span className="text-slate-400">by {item.added_by}</span>
-              </span>
-              <span className="font-semibold">₹{item.line_total}</span>
-            </div>
-          ))
-        )}
-      </div>
-
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
-        <h2 className="text-sm font-semibold text-slate-900">Add Dishes (Host Safety Guardrails Enforced)</h2>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {dishes.map((d) => (
-            <div key={d.id} className="flex items-center justify-between rounded-lg border border-slate-200 p-2.5 text-xs">
-              <div>
-                <div className="font-medium text-slate-900">{d.name}</div>
-                <div className="text-slate-500">₹{d.price} · {d.veg_type}</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => addItem(d.id)}
-                className="rounded-lg bg-orange-600 px-2.5 py-1 font-medium text-white hover:bg-orange-700"
-              >
-                + Add
-              </button>
-            </div>
-          ))}
-        </div>
+    <main className="content-wrap group-page">
+      <Brand />
+      <section className="group-banner">
+        <FoodImage src="/food/hero.webp" priority sizes="100vw" />
+        <div><p>{group.host_name} invited you</p><h1>Order together</h1><span><MapPin size={15} /> {group.city}</span>{group.restaurant_name && <span>{group.restaurant_name}</span>}</div>
+      </section>
+      <div className="group-layout">
+        <section className="surface-card">
+          <div className="section-heading"><div><h2>Pick a dish</h2><p><ShieldCheck size={15} /> Filtered for the host’s diet and allergens</p></div></div>
+          <div className="group-menu">
+            {dishes.length === 0 ? <p>No matching dishes are available right now.</p> : dishes.map((dish) => (
+              <article key={dish.id} className="dish-card">
+                <div className="dish-content"><span className={"diet-marker " + (dish.veg_type === "veg" ? "veg" : "meat")}>{dietLabel(dish.veg_type)}</span>
+                  <h3>{dish.name}</h3><p className="dish-price">{orderMoney(dish.price)}</p></div>
+                <button className="button add-button" type="button" disabled={Boolean(pendingDish)} onClick={() => void addItem(dish.id)}>{pendingDish === dish.id ? "Adding…" : "Add"} <Plus size={16} /></button>
+              </article>
+            ))}
+          </div>
+        </section>
+        <aside className="group-side">
+          <div className="surface-card form-fields">
+            <label>Your name<input value={friendName} maxLength={40} placeholder="Name for this order" onChange={(event) => setFriendName(event.target.value)} /></label>
+            {notice && <p className="feedback" role="status">{notice}</p>}
+          </div>
+          <div className="surface-card">
+            <h2>Shared cart ({itemCount})</h2>
+            {group.items.length === 0 ? <div className="empty-card"><ShoppingBag /><p>No dishes added yet.</p></div> : <>
+              <div className="cart-lines">{group.items.map((item, index) => <div className="cart-line" key={item.dish_id + "-" + index}>
+                <div><h3>{item.quantity} × {item.dish_name}</h3><p>Added by {item.added_by}</p></div>
+                <strong>{orderMoney(item.line_total)}</strong>
+              </div>)}</div>
+              <div className="receipt-lines"><div><span>Subtotal</span><b>{orderMoney(subtotal)}</b></div></div>
+            </>}
+          </div>
+        </aside>
       </div>
     </main>
   );

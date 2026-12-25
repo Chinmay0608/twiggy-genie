@@ -29,12 +29,12 @@ const CITY_ALIASES: Record<string, string> = {
 export function normalizeCity(city?: string | null): string {
   if (!city) return "Bengaluru";
   const key = city.trim().toLowerCase();
-  return CITY_ALIASES[key] ?? city.trim();
+  return Object.hasOwn(CITY_ALIASES, key) ? CITY_ALIASES[key] : city.trim();
 }
 
 export function defaultCoordsForCity(city: string): CityCoordinates {
   const normalized = normalizeCity(city);
-  return CITY_COORDS[normalized] ?? CITY_COORDS.Bengaluru;
+  return Object.hasOwn(CITY_COORDS, normalized) ? CITY_COORDS[normalized] : CITY_COORDS.Bengaluru;
 }
 
 export function haversineKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
