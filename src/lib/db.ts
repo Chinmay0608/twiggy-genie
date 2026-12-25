@@ -251,24 +251,31 @@ class MemoryTwiggyStore implements TwiggyStore {
 }
 
 class MongoTwiggyStore implements TwiggyStore {
-  private clientPromise: Promise<MongoClient>;
+  private uri: string;
   private seedPromise: Promise<void> | null = null;
   private dbName: string;
 
   constructor(uri: string, dbName = "twiggy_genie") {
+    this.uri = uri;
     this.dbName = dbName;
+  }
+
+  private async db(): Promise<Db> {
     const g = globalThis as unknown as {
       __twiggyMongoClientPromise?: Promise<MongoClient>;
     };
     if (!g.__twiggyMongoClientPromise) {
-      const client = new MongoClient(uri, { maxPoolSize: 10 });
-      g.__twiggyMongoClientPromise = client.connect();
+      const client = new MongoClient(this.uri, {
+        maxPoolSize: 10,
+        serverSelectionTimeoutMS: 8000,
+        connectTimeoutMS: 8000,
+      });
+      g.__twiggyMongoClientPromise = client.connect().catch((err) => {
+        g.__twiggyMongoClientPromise = undefined;
+        throw err;
+      });
     }
-    this.clientPromise = g.__twiggyMongoClientPromise;
-  }
-
-  private async db(): Promise<Db> {
-    const client = await this.clientPromise;
+    const client = await g.__twiggyMongoClientPromise;
     return client.db(this.dbName);
   }
 
@@ -557,7 +564,9 @@ export function getStore(): TwiggyStore {
     if (!g.__twiggyMongoStore) {
       g.__twiggyMongoStore = new MongoTwiggyStore(
         uri,
-        process.env.MONGODB_DB_NAME?.trim() || "twiggy_genie",
+        process.env.MONGODB_DB_NAME?.trim() ||
+          process.env.MONGODB_DATABASE?.trim() ||
+          "twiggy_genie",
       );
     }
     return g.__twiggyMongoStore;

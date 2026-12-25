@@ -248,7 +248,7 @@ NON-NEGOTIABLE RULES:
 5. CHECKOUT: Never call place_order directly; the server handles the cart preview and confirmations. Never claim an order was placed unless an order_id was returned.
 6. BUDGET: Check total = subtotal + delivery_fee (₹29 if subtotal < ₹399 else ₹0) + 5% tax against any max budget limit.
 7. PREFERENCE MEMORY: If the user asks for general suggestions and has past favorites, mention their usual favorite!
-8. Write two or three short, conversational sentences in plain text. Preserve exact ₹ prices and ETAs from tools. Mention side dishes as menu options only if a catalogue tool found them.`;
+8. Write two or three short, conversational sentences in plain text (avoid large markdown tables). Preserve exact ₹ prices and ETAs from tools. Mention side dishes as menu options only if a catalogue tool found them. After add_to_cart or update_cart_quantity succeeds, do not call view_cart; use the returned cart and pricing directly because the checkout preview is added automatically.`;
 }
 
 function requestedMaxTotal(messages: ChatTurnMessage[]) {
@@ -435,6 +435,15 @@ function estimateUsdCost(provider: string, promptTokens: number, completionToken
   return 0;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+}
+
 async function runWithGroq(params: {
   store: TwiggyStore;
   user: UserProfile;
@@ -453,8 +462,9 @@ async function runWithGroq(params: {
     "openai/gpt-oss-120b",
   ].filter(Boolean) as string[])];
 
-  const groq = new Groq({ apiKey, maxRetries: 1, timeout: 15000 });
+  const groq = new Groq({ apiKey, maxRetries: 0, timeout: 8000 });
   let model = candidateModels[0];
+  const turnDeadline = Date.now() + 22_000;
 
   const groqMessages: Groq.Chat.Completions.ChatCompletionMessageParam[] = [
     { role: "system", content: buildSystemPrompt(params.user, params.cart, params.availableTools.some(({ name }) => name === "add_to_cart")) },
@@ -476,7 +486,10 @@ async function runWithGroq(params: {
   let finalReply = "";
   let emittedMeta = false;
 
-  for (let step = 0; step < 8; step++) {
+  for (let step = 0; step < 6; step++) {
+    if (Date.now() > turnDeadline) {
+      throw new Error("Groq turn deadline exceeded");
+    }
     let completion: Groq.Chat.Completions.ChatCompletion | null = null;
     let lastErr: unknown;
     for (const candidate of candidateModels) {
@@ -487,14 +500,14 @@ async function runWithGroq(params: {
           tools,
           tool_choice: "auto",
           temperature: 0.2,
-          max_tokens: 900,
+          max_tokens: 1500,
         });
         model = candidate;
         break;
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/model_not_found|404|400|429|rate_limit|tool/i.test(msg)) break;
+        if (!/model_not_found|404|400|429|rate_limit|tool|timeout|timed out|abort/i.test(msg)) break;
       }
     }
     if (!completion) throw lastErr;
@@ -603,16 +616,24 @@ async function runWithGemini(params: {
   let completionTokens = 0;
   let finalReply = "";
 
-  for (let step = 0; step < 8; step++) {
-    const response = await ai.models.generateContent({
-      model,
-      contents,
-      config: {
-        systemInstruction: buildSystemPrompt(params.user, params.cart, params.availableTools.some(({ name }) => name === "add_to_cart")),
-        tools: [{ functionDeclarations }],
-        temperature: 0.2,
-      },
-    });
+  const turnDeadline = Date.now() + 20_000;
+  for (let step = 0; step < 6; step++) {
+    if (Date.now() > turnDeadline) {
+      throw new Error("Gemini turn deadline exceeded");
+    }
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          systemInstruction: buildSystemPrompt(params.user, params.cart, params.availableTools.some(({ name }) => name === "add_to_cart")),
+          tools: [{ functionDeclarations }],
+          temperature: 0.2,
+        },
+      }),
+      10_000,
+      "Gemini",
+    );
 
     promptTokens += response.usageMetadata?.promptTokenCount ?? 0;
     completionTokens += response.usageMetadata?.candidatesTokenCount ?? 0;

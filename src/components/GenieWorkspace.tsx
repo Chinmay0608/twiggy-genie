@@ -156,7 +156,12 @@ export default function GenieWorkspace() {
       ? { Authorization: `Bearer ${overrideToken}` }
       : authHeaders;
 
-    const profRes = await fetch("/api/profile", { headers });
+    let profRes = await fetch("/api/profile", { headers });
+    if (profRes.status === 401 && !overrideToken && headers.Authorization) {
+      localStorage.removeItem("twiggy_token");
+      setToken("");
+      profRes = await fetch("/api/profile");
+    }
     if (!profRes.ok) {
       setUser(null);
       setLoadingSession(false);
@@ -553,8 +558,26 @@ export default function GenieWorkspace() {
         body: JSON.stringify({ messages: historyForApi, checkout_id: checkoutId }),
       });
 
-      if (!res.ok || !res.body) {
-        throw new Error("Failed to reach Genie agent");
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
+        if (res.status === 401) {
+          localStorage.removeItem("twiggy_token");
+          setToken("");
+          setUser(null);
+          setGenieOpen(false);
+          const msg = errData?.error || "Your session expired. Please sign in again.";
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        throw new Error(
+          errData?.error ||
+            (res.status === 504
+              ? "Genie took too long to respond. Please try again."
+              : `Unable to reach Genie agent (HTTP ${res.status}).`),
+        );
+      }
+      if (!res.body) {
+        throw new Error("Genie returned an empty response stream. Please try again.");
       }
 
       const reader = res.body.getReader();

@@ -4,6 +4,7 @@ import { getStore } from "@/lib/db";
 import { authenticateRequest } from "@/lib/request-auth";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const ChatRequestSchema = z.object({
   messages: z
@@ -20,7 +21,16 @@ const ChatRequestSchema = z.object({
 
 export async function POST(req: Request) {
   const store = getStore();
-  const user = await authenticateRequest(req, store);
+  let user = null;
+  try {
+    user = await authenticateRequest(req, store);
+  } catch (err) {
+    console.error("[api/chat] auth error:", err);
+    return new Response(JSON.stringify({ error: "Service temporarily unavailable. Please try again." }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   if (!user) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
