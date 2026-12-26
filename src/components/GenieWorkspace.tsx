@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
-import { baseDishName, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import { assignRestaurantCovers, baseDishName, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 import FoodPicker from "./FoodPicker";
 import SiteFooter from "./SiteFooter";
 import { DELIVERY_CITIES, LandingPage } from "./LandingPage";
@@ -1018,8 +1018,10 @@ export default function GenieWorkspace() {
   const budgetActive = withinBudget && !user.isEvalUser;
   const toggleBudget = () => void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { withinBudget: !withinBudget });
   const shippingLabel = user.needsPreferenceSetup ? "Add your delivery address" : user.address.street;
+  const coverMap = assignRestaurantCovers(restaurants, user.diet, user.allergens);
   const menuCover = selectedRestaurant
-    ? restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine, selectedRestaurant.matching_dishes, user.diet)
+    ? coverMap.get(selectedRestaurant.id) ??
+      restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine, selectedRestaurant.matching_dishes, user.diet, user.allergens)
     : null;
   const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
   const statusNames: Record<OrderRecord["status"], string> = {
@@ -1204,7 +1206,9 @@ export default function GenieWorkspace() {
               </div> :
               <div className="restaurant-grid" aria-busy={catalogLoading}>
                 {restaurants.map((restaurant) => {
-                  const cover = restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, user.diet);
+                  const cover =
+                    coverMap.get(restaurant.id) ??
+                    restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, user.diet, user.allergens);
                   const coverMatchesSafeDish =
                     !restaurant.matching_dishes ||
                     restaurant.matching_dishes.some((dish) => baseDishName(dish.name).toLowerCase() === cover.dish.toLowerCase());

@@ -12,7 +12,7 @@ import { calculatePricing } from "@/lib/commerce";
 import type { Dish } from "@/lib/types";
 import { GET as reverseLocationGet } from "@/app/api/location/reverse/route";
 import { getContextualMealBanner, resolveDetectedLocation } from "@/lib/geo";
-import { restaurantCover } from "@/components/FoodDesign";
+import { assignRestaurantCovers, restaurantCover } from "@/components/FoodDesign";
 
 describe("Required HTTP & MCP endpoint contract", () => {
   it("uses the completed signup preferences in Explore discovery and menus", async () => {
@@ -337,14 +337,30 @@ describe("Required HTTP & MCP endpoint contract", () => {
       }
     }
 
-    // Direct cover fallback verification for Egg Biryani, Chicken Biryani, and Chocolate Brownie
+    // Direct cover fallback verification for Egg Biryani, Chicken Biryani, Chocolate Brownie, and uniqueness across Hyderabad Veg Dum Biryani
     const vegBiryaniCover = restaurantCover("R020", "Biryani", [{ name: "Veg Dum Biryani (Regular)", veg_type: "veg" }], "veg");
     expect(vegBiryaniCover.dish).toBe("Veg Dum Biryani");
-    expect(vegBiryaniCover.src).toBe("/food/restaurants/R012.webp");
+    expect(vegBiryaniCover.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
 
     const vegDessertCover = restaurantCover("R055", "Desserts", [{ name: "Fruit Custard (Large)", veg_type: "veg" }], "veg");
     expect(vegDessertCover.dish).toBe("Fruit Custard");
-    expect(vegDessertCover.src).toBe("/food/restaurants/R023.webp");
+    expect(vegDessertCover.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
+
+    const hydBiryaniCovers = assignRestaurantCovers(
+      [
+        { id: "R076", cuisine: "Biryani", matching_dishes: [{ name: "Veg Dum Biryani", veg_type: "veg" }] },
+        { id: "R004", cuisine: "Biryani", matching_dishes: [{ name: "Veg Dum Biryani (Large)", veg_type: "veg" }] },
+        { id: "R100", cuisine: "Biryani", matching_dishes: [{ name: "Veg Dum Biryani (Regular)", veg_type: "veg" }] },
+        { id: "R028", cuisine: "Biryani", matching_dishes: [{ name: "Veg Dum Biryani", veg_type: "veg" }] },
+        { id: "R052", cuisine: "Biryani", matching_dishes: [{ name: "Veg Dum Biryani (Combo)", veg_type: "veg" }] },
+      ],
+      "veg",
+      [],
+    );
+    const uniqueSrcs = new Set([...hydBiryaniCovers.values()].map((c) => c.src));
+    expect(uniqueSrcs.size).toBe(5);
+    expect(hydBiryaniCovers.get("R004")?.src).toBe("/food/restaurants/R004.webp");
+    expect(hydBiryaniCovers.get("R052")?.src).toBe("/food/restaurants/R052.webp");
 
     // 20:30 IST = 15:00 UTC (Dinner Time)
     const dinnerVeg = getContextualMealBanner("Delhi", new Date("2026-12-26T15:00:00Z"), { diet: "veg", allergens: [] });

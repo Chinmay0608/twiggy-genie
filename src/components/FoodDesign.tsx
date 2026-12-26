@@ -15,47 +15,66 @@ export const FOOD_CATEGORIES = [
   { title: "Desserts", slug: "desserts" },
 ];
 
-const NON_VEG_COVER_DISHES = new Set([
-  "fish fry",
-  "crab masala",
-  "prawn curry",
-  "hyderabadi chicken biryani",
-]);
+interface CoverSafetyMeta {
+  vegType: "veg" | "egg" | "nonveg";
+  jain: boolean;
+  allergens: string[];
+}
 
-const EGG_COVER_DISHES = new Set([
-  "egg biryani",
-  "chocolate brownie",
-]);
-
-const VERIFIED_VEG_DISH_COVERS: Record<string, string> = {
-  "masala dosa": "/food/restaurants/R001.webp",
-  "rava upma": "/food/restaurants/R002.webp",
-  "veg hakka noodles": "/food/restaurants/R003.webp",
-  "paneer biryani": "/food/restaurants/R004.webp",
-  "vada pav": "/food/restaurants/R005.webp",
-  "sprouts chaat": "/food/restaurants/R006.webp",
-  "gulab jamun": "/food/restaurants/R007.webp",
-  "paneer butter masala": "/food/restaurants/R009.webp",
-  "lemon rice": "/food/restaurants/R010.webp",
-  "schezwan fried rice": "/food/restaurants/R011.webp",
-  "veg dum biryani": "/food/restaurants/R012.webp",
-  "paneer tikka salad": "/food/restaurants/R014.webp",
-  "dal makhani": "/food/restaurants/R017.webp",
-  "idli sambar": "/food/restaurants/R018.webp",
-  "chilli paneer": "/food/restaurants/R019.webp",
-  "pav bhaji": "/food/restaurants/R021.webp",
-  "fruit custard": "/food/restaurants/R023.webp",
-  "medu vada": "/food/restaurants/R026.webp",
-  "quinoa salad": "/food/restaurants/R030.webp",
-  rasmalai: "/food/restaurants/R031.webp",
-  "aloo paratha": "/food/restaurants/R033.webp",
-  "pani puri": "/food/restaurants/R037.webp",
-  "millet khichdi": "/food/restaurants/R046.webp",
-  "veg manchurian": "/food/restaurants/R051.webp",
-  "bhel puri": "/food/restaurants/R061.webp",
-  "chole bhature": "/food/restaurants/R073.webp",
-  "veg thali": "/food/restaurants/R088.webp",
+const COVER_DISH_SAFETY: Record<string, CoverSafetyMeta> = {
+  "masala dosa": { vegType: "veg", jain: false, allergens: [] },
+  "rava upma": { vegType: "veg", jain: true, allergens: ["gluten", "tree_nut"] },
+  "veg hakka noodles": { vegType: "veg", jain: false, allergens: ["gluten", "soy"] },
+  "paneer biryani": { vegType: "veg", jain: false, allergens: ["dairy", "tree_nut"] },
+  "vada pav": { vegType: "veg", jain: false, allergens: ["gluten", "peanut"] },
+  "sprouts chaat": { vegType: "veg", jain: true, allergens: [] },
+  "gulab jamun": { vegType: "veg", jain: false, allergens: ["dairy", "gluten"] },
+  "paneer butter masala": { vegType: "veg", jain: true, allergens: ["dairy"] },
+  "lemon rice": { vegType: "veg", jain: true, allergens: ["peanut"] },
+  "schezwan fried rice": { vegType: "veg", jain: false, allergens: ["soy"] },
+  "veg dum biryani": { vegType: "veg", jain: false, allergens: ["tree_nut"] },
+  "paneer tikka salad": { vegType: "veg", jain: false, allergens: ["dairy"] },
+  "fish fry": { vegType: "nonveg", jain: false, allergens: [] },
+  "crab masala": { vegType: "nonveg", jain: false, allergens: ["shellfish"] },
+  "dal makhani": { vegType: "veg", jain: false, allergens: ["dairy"] },
+  "idli sambar": { vegType: "veg", jain: true, allergens: [] },
+  "chilli paneer": { vegType: "veg", jain: false, allergens: ["dairy", "soy"] },
+  "egg biryani": { vegType: "egg", jain: false, allergens: ["egg"] },
+  "pav bhaji": { vegType: "veg", jain: false, allergens: ["gluten", "dairy"] },
+  "prawn curry": { vegType: "nonveg", jain: false, allergens: ["shellfish"] },
+  "fruit custard": { vegType: "veg", jain: true, allergens: ["dairy"] },
+  "medu vada": { vegType: "veg", jain: true, allergens: [] },
+  "quinoa salad": { vegType: "veg", jain: true, allergens: ["tree_nut"] },
+  rasmalai: { vegType: "veg", jain: true, allergens: ["dairy", "tree_nut"] },
+  "aloo paratha": { vegType: "veg", jain: false, allergens: ["gluten", "dairy"] },
+  "pani puri": { vegType: "veg", jain: false, allergens: ["gluten"] },
+  "millet khichdi": { vegType: "veg", jain: true, allergens: [] },
+  "veg manchurian": { vegType: "veg", jain: false, allergens: ["gluten", "soy"] },
+  "chocolate brownie": { vegType: "egg", jain: false, allergens: ["egg", "gluten", "dairy"] },
+  "bhel puri": { vegType: "veg", jain: false, allergens: ["peanut"] },
+  "chole bhature": { vegType: "veg", jain: false, allergens: ["gluten"] },
+  "hyderabadi chicken biryani": { vegType: "nonveg", jain: false, allergens: [] },
+  "veg thali": { vegType: "veg", jain: false, allergens: ["dairy"] },
 };
+
+const COVERS_BY_ID = restaurantCovers as Record<string, { dish: string; src: string }>;
+
+const COVER_POOL_BY_DISH: Record<string, string[]> = {};
+for (const cover of Object.values(COVERS_BY_ID)) {
+  const key = cover.dish.toLowerCase();
+  if (!COVER_POOL_BY_DISH[key]) COVER_POOL_BY_DISH[key] = [];
+  COVER_POOL_BY_DISH[key].push(cover.src);
+}
+
+function isCoverSafeForProfile(dishName: string, diet?: string, allergens: string[] = []): boolean {
+  const meta = COVER_DISH_SAFETY[dishName.toLowerCase()];
+  if (!meta) return true;
+  if (diet === "jain" && (!meta.jain || meta.vegType !== "veg")) return false;
+  if (diet === "veg" && meta.vegType !== "veg") return false;
+  if (diet === "eggetarian" && meta.vegType === "nonveg") return false;
+  if (allergens.length > 0 && meta.allergens.some((item) => allergens.includes(item))) return false;
+  return true;
+}
 
 export function baseDishName(name: string) {
   return name.replace(/\s*\((?:Regular|Large|Special|Combo)\)\s*$/i, "").trim();
@@ -70,37 +89,72 @@ export function cuisineImage(cuisine: string) {
   return "/food/north-indian.webp";
 }
 
+function pickUniqueCandidate(candidates: string[], id: string, usedSrcs?: Set<string>): string | undefined {
+  if (candidates.length === 0) return undefined;
+  const seed = Number.parseInt(id.replace(/\D/g, ""), 10) || 0;
+  for (let offset = 0; offset < candidates.length; offset++) {
+    const candidate = candidates[(seed + offset) % candidates.length];
+    if (!usedSrcs?.has(candidate)) return candidate;
+  }
+  return candidates[seed % candidates.length];
+}
+
 export function restaurantCover(
   id: string,
   cuisine: string,
   safeDishes?: Array<{ name: string; veg_type?: string }>,
   diet?: string,
+  allergens: string[] = [],
+  usedSrcs?: Set<string>,
 ) {
-  const cover = (restaurantCovers as Record<string, { dish: string; src: string }>)[id];
-  const lowerCoverDish = cover?.dish.toLowerCase() ?? "";
-  const isRestrictedDiet = diet === "veg" || diet === "jain" || diet === "eggetarian";
-  const violatesDiet =
-    isRestrictedDiet &&
-    (NON_VEG_COVER_DISHES.has(lowerCoverDish) ||
-      ((diet === "veg" || diet === "jain") && EGG_COVER_DISHES.has(lowerCoverDish)) ||
-      (safeDishes !== undefined &&
-        safeDishes.length > 0 &&
-        !safeDishes.some((dish) => dish.name.toLowerCase().startsWith(lowerCoverDish))));
-
-  if (cover && !violatesDiet) {
+  const cover = COVERS_BY_ID[id];
+  if (cover && isCoverSafeForProfile(cover.dish, diet, allergens)) {
+    usedSrcs?.add(cover.src);
     return cover;
   }
 
-  const safePick = safeDishes?.[0];
-  if (safePick) {
-    const label = baseDishName(safePick.name);
-    return {
-      dish: label,
-      src: VERIFIED_VEG_DISH_COVERS[label.toLowerCase()] ?? cuisineImage(cuisine),
-    };
+  const dishCandidates: string[] = [];
+  let chosenLabel = "";
+  for (const dish of safeDishes ?? []) {
+    const label = baseDishName(dish.name);
+    if (!chosenLabel) chosenLabel = label;
+    for (const src of COVER_POOL_BY_DISH[label.toLowerCase()] ?? []) {
+      if (!dishCandidates.includes(src)) dishCandidates.push(src);
+    }
+  }
+  const fallbackCategorySrc = cuisineImage(cuisine);
+  const pool = dishCandidates.filter((src) => !usedSrcs?.has(src));
+  const pickedSrc =
+    pickUniqueCandidate(pool.length > 0 ? pool : dishCandidates.length > 0 ? [...dishCandidates, fallbackCategorySrc] : [fallbackCategorySrc], id, usedSrcs) ??
+    fallbackCategorySrc;
+  usedSrcs?.add(pickedSrc);
+  return { dish: chosenLabel, src: pickedSrc };
+}
+
+export function assignRestaurantCovers<
+  T extends { id: string; cuisine: string; matching_dishes?: Array<{ name: string; veg_type?: string }> },
+>(restaurants: T[], diet?: string, allergens: string[] = []): Map<string, { dish: string; src: string }> {
+  const usedSrcs = new Set<string>();
+  const resolved = new Map<string, { dish: string; src: string }>();
+
+  // Reserve each restaurant's own signature photo first whenever it fits the user's diet and allergens
+  for (const restaurant of restaurants) {
+    const cover = COVERS_BY_ID[restaurant.id];
+    if (cover && isCoverSafeForProfile(cover.dish, diet, allergens)) {
+      usedSrcs.add(cover.src);
+      resolved.set(restaurant.id, cover);
+    }
   }
 
-  return { dish: "", src: cuisineImage(cuisine) };
+  for (const restaurant of restaurants) {
+    if (resolved.has(restaurant.id)) continue;
+    resolved.set(
+      restaurant.id,
+      restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, diet, allergens, usedSrcs),
+    );
+  }
+
+  return resolved;
 }
 
 export function Brand({ onHome }: { onHome?: () => void } = {}) {
