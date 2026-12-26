@@ -48,6 +48,7 @@ export interface SearchRestaurantsParams {
   open_only?: boolean;
   sort_by?: "rating" | "eta" | "distance";
   limit?: number;
+  include_available_dishes?: boolean;
 }
 
 export interface MenuDishView extends Dish {
@@ -76,6 +77,7 @@ export async function searchRestaurants(
   city: string;
   count: number;
   restaurants: Array<SanitizedRestaurant & { safe_dish_count: number; matching_dishes: MenuDishView[] }>;
+  available_dishes?: string[];
 }> {
   const targetCity = normalizeCity(params.city || user.city);
   const allRestaurants = await store.getAllRestaurants();
@@ -100,21 +102,28 @@ export async function searchRestaurants(
     jain_only: params.jain_only || /\bjain\b/.test(rawQ),
   };
   const cuisineFilter = params.cuisine?.trim().toLowerCase();
+  const effectiveDiet = effectiveParams.jain_only
+    ? "jain"
+    : effectiveParams.veg_only
+      ? "veg"
+      : normalizeDiet(user.diet);
+  const avoidsShellfish = normalizeAllergenList(user.allergens).includes("shellfish");
 
   const results: Array<SanitizedRestaurant & { safe_dish_count: number; matching_dishes: MenuDishView[] }> = [];
+  const availableDishSet = params.include_available_dishes ? new Set<string>() : null;
 
   for (const rest of allRestaurants) {
     if (rest.city.toLowerCase() !== targetCity.toLowerCase()) continue;
     if (params.open_only && !rest.is_open) continue;
     if (params.min_rating !== undefined && rest.rating < params.min_rating) continue;
-    if (cuisineFilter && !rest.cuisine.toLowerCase().includes(cuisineFilter)) continue;
+    if (rest.cuisine.toLowerCase() === "seafood" && (effectiveDiet !== "nonveg" || avoidsShellfish)) continue;
 
     const restDishes = dishesByRest.get(rest.id) ?? [];
     const safeDishes = restDishes.filter((dish) =>
       matchesDietFilters(user, effectiveParams, dish).allowed,
     );
 
-    const matching = safeDishes.filter((d) => {
+    const eligible = safeDishes.filter((d) => {
       if (params.max_price !== undefined && d.price > params.max_price) return false;
       if (params.max_total !== undefined && calculatePricing(d.price * (params.quantity ?? 1), 1).total > params.max_total) return false;
       if (inferredMinSpice !== undefined && d.spice_level < inferredMinSpice) return false;
@@ -123,6 +132,18 @@ export async function searchRestaurants(
         const { eta_minutes } = computeDeliveryEta(d.prep_minutes, rest.lat, rest.lng, user.address.lat, user.address.lng);
         if (eta_minutes > params.max_eta_minutes) return false;
       }
+      return true;
+    });
+
+    if (availableDishSet) {
+      for (const dish of eligible) {
+        availableDishSet.add(dish.name.replace(/\s*\((?:Regular|Large|Special|Combo)\)\s*$/i, "").trim());
+      }
+    }
+
+    if (cuisineFilter && !rest.cuisine.toLowerCase().includes(cuisineFilter)) continue;
+
+    const matching = eligible.filter((d) => {
       if (qTokens.length > 0) {
         const hay = `${d.name} ${rest.name} ${rest.cuisine}`.toLowerCase();
         if (!qTokens.every((t) => hay.includes(t))) return false;
@@ -176,6 +197,7 @@ export async function searchRestaurants(
     city: targetCity,
     count: sliced.length,
     restaurants: sliced,
+    ...(availableDishSet ? { available_dishes: [...availableDishSet].sort() } : {}),
   };
 }
 

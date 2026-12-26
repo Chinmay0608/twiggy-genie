@@ -29,7 +29,7 @@ export async function GET(req: Request) {
   }
   return NextResponse.json({
     user: publicUserView(user),
-    meal_context: getContextualMealBanner(user.city),
+    meal_context: getContextualMealBanner(user.city, new Date(), user),
   });
 }
 
@@ -73,6 +73,6 @@ export async function PATCH(req: Request) {
 
   return NextResponse.json({
     user: publicUserView(updated!),
-    meal_context: getContextualMealBanner(updated!.city),
+    meal_context: getContextualMealBanner(updated!.city, new Date(), updated!),
   });
 }

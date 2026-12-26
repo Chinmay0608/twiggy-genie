@@ -219,7 +219,7 @@ export function evaluateAskVsAct(
 }
 
 function buildSystemPrompt(user: UserProfile, cart: Cart, allowCartChanges: boolean, maxTotal?: number): string {
-  const ctx = getContextualMealBanner(user.city);
+  const ctx = getContextualMealBanner(user.city, new Date(), user);
   const favRestaurants =
     user.preferences?.favorite_restaurants?.length > 0
       ? user.preferences.favorite_restaurants.map((r) => `${r.name} (${r.id}, ${r.count}x)`).join(", ")

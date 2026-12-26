@@ -15,6 +15,52 @@ export const FOOD_CATEGORIES = [
   { title: "Desserts", slug: "desserts" },
 ];
 
+const NON_VEG_COVER_DISHES = new Set([
+  "fish fry",
+  "crab masala",
+  "prawn curry",
+  "hyderabadi chicken biryani",
+]);
+
+const EGG_COVER_DISHES = new Set([
+  "egg biryani",
+  "chocolate brownie",
+]);
+
+const VERIFIED_VEG_DISH_COVERS: Record<string, string> = {
+  "masala dosa": "/food/restaurants/R001.webp",
+  "rava upma": "/food/restaurants/R002.webp",
+  "veg hakka noodles": "/food/restaurants/R003.webp",
+  "paneer biryani": "/food/restaurants/R004.webp",
+  "vada pav": "/food/restaurants/R005.webp",
+  "sprouts chaat": "/food/restaurants/R006.webp",
+  "gulab jamun": "/food/restaurants/R007.webp",
+  "paneer butter masala": "/food/restaurants/R009.webp",
+  "lemon rice": "/food/restaurants/R010.webp",
+  "schezwan fried rice": "/food/restaurants/R011.webp",
+  "veg dum biryani": "/food/restaurants/R012.webp",
+  "paneer tikka salad": "/food/restaurants/R014.webp",
+  "dal makhani": "/food/restaurants/R017.webp",
+  "idli sambar": "/food/restaurants/R018.webp",
+  "chilli paneer": "/food/restaurants/R019.webp",
+  "pav bhaji": "/food/restaurants/R021.webp",
+  "fruit custard": "/food/restaurants/R023.webp",
+  "medu vada": "/food/restaurants/R026.webp",
+  "quinoa salad": "/food/restaurants/R030.webp",
+  rasmalai: "/food/restaurants/R031.webp",
+  "aloo paratha": "/food/restaurants/R033.webp",
+  "pani puri": "/food/restaurants/R037.webp",
+  "millet khichdi": "/food/restaurants/R046.webp",
+  "veg manchurian": "/food/restaurants/R051.webp",
+  "bhel puri": "/food/restaurants/R061.webp",
+  "chole bhature": "/food/restaurants/R073.webp",
+  "veg thali": "/food/restaurants/R088.webp",
+};
+
+export function baseDishName(name: string) {
+  return name.replace(/\s*\((?:Regular|Large|Special|Combo)\)\s*$/i, "").trim();
+}
+
 export function cuisineImage(cuisine: string) {
   const name = cuisine.toLowerCase();
   const category = FOOD_CATEGORIES.find(({ title }) => name.includes(title.toLowerCase()));
@@ -24,9 +70,37 @@ export function cuisineImage(cuisine: string) {
   return "/food/north-indian.webp";
 }
 
-export function restaurantCover(id: string, cuisine: string) {
+export function restaurantCover(
+  id: string,
+  cuisine: string,
+  safeDishes?: Array<{ name: string; veg_type?: string }>,
+  diet?: string,
+) {
   const cover = (restaurantCovers as Record<string, { dish: string; src: string }>)[id];
-  return cover ?? { dish: "", src: cuisineImage(cuisine) };
+  const lowerCoverDish = cover?.dish.toLowerCase() ?? "";
+  const isRestrictedDiet = diet === "veg" || diet === "jain" || diet === "eggetarian";
+  const violatesDiet =
+    isRestrictedDiet &&
+    (NON_VEG_COVER_DISHES.has(lowerCoverDish) ||
+      ((diet === "veg" || diet === "jain") && EGG_COVER_DISHES.has(lowerCoverDish)) ||
+      (safeDishes !== undefined &&
+        safeDishes.length > 0 &&
+        !safeDishes.some((dish) => dish.name.toLowerCase().startsWith(lowerCoverDish))));
+
+  if (cover && !violatesDiet) {
+    return cover;
+  }
+
+  const safePick = safeDishes?.[0];
+  if (safePick) {
+    const label = baseDishName(safePick.name);
+    return {
+      dish: label,
+      src: VERIFIED_VEG_DISH_COVERS[label.toLowerCase()] ?? cuisineImage(cuisine),
+    };
+  }
+
+  return { dish: "", src: cuisineImage(cuisine) };
 }
 
 export function Brand({ onHome }: { onHome?: () => void } = {}) {

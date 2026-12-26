@@ -11,7 +11,8 @@ import { GET as menuGet } from "@/app/api/restaurants/[id]/menu/route";
 import { calculatePricing } from "@/lib/commerce";
 import type { Dish } from "@/lib/types";
 import { GET as reverseLocationGet } from "@/app/api/location/reverse/route";
-import { resolveDetectedLocation } from "@/lib/geo";
+import { getContextualMealBanner, resolveDetectedLocation } from "@/lib/geo";
+import { restaurantCover } from "@/components/FoodDesign";
 
 describe("Required HTTP & MCP endpoint contract", () => {
   it("uses the completed signup preferences in Explore discovery and menus", async () => {
@@ -301,5 +302,83 @@ describe("Required HTTP & MCP endpoint contract", () => {
         expect(dish.jain_friendly).toBe(true);
       }
     }
+  });
+
+  it("hides Seafood restaurants, Seafood meal banners, and non-veg/egg covers for vegetarian/Jain users across all cities", async () => {
+    const tokenRes = await evalTokenPost(
+      new Request("http://localhost:3000/api/eval/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ diet: "veg", allergens: [], city: "Delhi" }),
+      }),
+    );
+    const { token } = await tokenRes.json();
+
+    for (const city of ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"]) {
+      const res = await restaurantsGet(
+        new Request(`http://localhost:3000/api/restaurants?city=${encodeURIComponent(city)}&limit=24`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.restaurants.length).toBeGreaterThan(0);
+      for (const restaurant of body.restaurants as Array<{
+        id: string;
+        cuisine: string;
+        matching_dishes: Array<{ name: string; veg_type: string }>;
+      }>) {
+        expect(restaurant.cuisine).not.toBe("Seafood");
+        for (const dish of restaurant.matching_dishes) {
+          expect(dish.veg_type).toBe("veg");
+        }
+        const cover = restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, "veg");
+        expect(cover.dish).not.toMatch(/fish|crab|prawn|chicken|egg|chocolate brownie/i);
+      }
+    }
+
+    // Direct cover fallback verification for Egg Biryani, Chicken Biryani, and Chocolate Brownie
+    const vegBiryaniCover = restaurantCover("R020", "Biryani", [{ name: "Veg Dum Biryani (Regular)", veg_type: "veg" }], "veg");
+    expect(vegBiryaniCover.dish).toBe("Veg Dum Biryani");
+    expect(vegBiryaniCover.src).toBe("/food/restaurants/R012.webp");
+
+    const vegDessertCover = restaurantCover("R055", "Desserts", [{ name: "Fruit Custard (Large)", veg_type: "veg" }], "veg");
+    expect(vegDessertCover.dish).toBe("Fruit Custard");
+    expect(vegDessertCover.src).toBe("/food/restaurants/R023.webp");
+
+    // 20:30 IST = 15:00 UTC (Dinner Time)
+    const dinnerVeg = getContextualMealBanner("Delhi", new Date("2026-12-26T15:00:00Z"), { diet: "veg", allergens: [] });
+    expect(dinnerVeg.cuisines).not.toContain("Seafood");
+
+    // available_dishes reflects real city & allergen availability even when filtering by query
+    const delhiVegRes = await restaurantsGet(
+      new Request("http://localhost:3000/api/restaurants?city=Delhi&query=Aloo+Paratha&limit=24", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(delhiVegRes.status).toBe(200);
+    const delhiVegData = await delhiVegRes.json();
+    expect(delhiVegData.available_dishes).toContain("Aloo Paratha");
+    expect(delhiVegData.available_dishes).toContain("Paneer Butter Masala");
+    expect(delhiVegData.available_dishes).not.toContain("Masala Dosa");
+    expect(delhiVegData.available_dishes).not.toContain("Veg Dum Biryani");
+    expect(delhiVegData.available_dishes).not.toContain("Veg Thali (Coastal)");
+
+    const dairyFreeTokenRes = await evalTokenPost(
+      new Request("http://localhost:3000/api/eval/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ diet: "veg", allergens: ["dairy"], city: "Bengaluru" }),
+      }),
+    );
+    const { token: dairyFreeToken } = await dairyFreeTokenRes.json();
+    const blrDairyFreeRes = await restaurantsGet(
+      new Request("http://localhost:3000/api/restaurants?city=Bengaluru&limit=24", {
+        headers: { Authorization: `Bearer ${dairyFreeToken}` },
+      }),
+    );
+    const blrDairyFree = await blrDairyFreeRes.json();
+    expect(blrDairyFree.available_dishes).not.toContain("Paneer Butter Masala");
+    expect(blrDairyFree.available_dishes).toContain("Masala Dosa");
   });
 });

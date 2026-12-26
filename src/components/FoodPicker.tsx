@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 const FOOD_PICKS = [
   { title: "Veg Dum Biryani", image: [0, 0] },
@@ -22,10 +22,25 @@ const FOOD_PICKS = [
   { title: "Rasmalai", image: [3, 3] },
 ];
 
-export default function FoodPicker({ query, onPick }: { query: string; onPick: (title: string) => void }) {
+export default function FoodPicker({
+  query,
+  availableDishes,
+  onPick,
+}: {
+  query: string;
+  availableDishes?: string[] | null;
+  onPick: (title: string) => void;
+}) {
   const id = useId();
   const strip = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ start: true, end: false });
+
+  const visiblePicks = availableDishes
+    ? FOOD_PICKS.filter(({ title }) =>
+        availableDishes.some((dishName) => dishName.toLowerCase().includes(title.toLowerCase())),
+      )
+    : FOOD_PICKS;
+  const pickSignature = visiblePicks.map((item) => item.title).join("|");
 
   function updateEdges() {
     const list = strip.current;
@@ -38,11 +53,16 @@ export default function FoodPicker({ query, onPick }: { query: string; onPick: (
   useEffect(() => {
     const list = strip.current;
     if (!list) return;
+    list.scrollLeft = 0;
     const observer = new ResizeObserver(updateEdges);
     observer.observe(list);
     updateEdges();
     return () => observer.disconnect();
-  }, []);
+  }, [pickSignature]);
+
+  if (availableDishes && visiblePicks.length === 0) {
+    return null;
+  }
 
   function page(direction: -1 | 1) {
     const list = strip.current;
@@ -51,22 +71,53 @@ export default function FoodPicker({ query, onPick }: { query: string; onPick: (
     list.scrollBy({ left: direction * list.clientWidth * 0.78, behavior: reduceMotion ? "instant" : "smooth" });
   }
 
+  const isCompact = visiblePicks.length <= 6;
+  const canScroll = !(edges.start && edges.end);
+
   return (
     <section className="food-picker" aria-labelledby={id + "-title"}>
       <div className="section-heading food-picker-heading">
         <h2 id={id + "-title"}>Pick a dish</h2>
-        <div className="food-picker-controls">
-          <button type="button" aria-label="Previous dishes" aria-controls={id} disabled={edges.start} onClick={() => page(-1)}><ArrowLeft size={18} /></button>
-          <button type="button" aria-label="More dishes" aria-controls={id} disabled={edges.end} onClick={() => page(1)}><ArrowRight size={18} /></button>
-        </div>
       </div>
-      <div ref={strip} id={id} className="food-picker-strip" onScroll={updateEdges}>
-        {FOOD_PICKS.map(({ title, image: [column, row] }) => (
-          <button key={title} type="button" className="food-pick" aria-pressed={query.toLowerCase() === title.toLowerCase()} onClick={() => onPick(title)}>
-            <span className="food-pick-photo" aria-hidden="true" style={{ backgroundPosition: `${column / 3 * 100}% ${row / 3 * 100}%` }} />
-            <span>{title}</span>
+      <div className={"food-picker-carousel" + (canScroll ? "" : " no-arrows")}>
+        {canScroll && (
+          <button
+            type="button"
+            className="food-picker-nav"
+            aria-label="Scroll dishes left"
+            aria-controls={id}
+            disabled={edges.start}
+            onClick={() => page(-1)}
+          >
+            <ArrowLeft size={18} />
           </button>
-        ))}
+        )}
+        <div
+          ref={strip}
+          id={id}
+          style={{ "--pick-count": visiblePicks.length } as CSSProperties}
+          className={"food-picker-strip" + (isCompact ? " is-compact" : "")}
+          onScroll={updateEdges}
+        >
+          {visiblePicks.map(({ title, image: [column, row] }) => (
+            <button key={title} type="button" className="food-pick" aria-pressed={query.toLowerCase() === title.toLowerCase()} onClick={() => onPick(title)}>
+              <span className="food-pick-photo" aria-hidden="true" style={{ backgroundPosition: `${column / 3 * 100}% ${row / 3 * 100}%` }} />
+              <span>{title}</span>
+            </button>
+          ))}
+        </div>
+        {canScroll && (
+          <button
+            type="button"
+            className="food-picker-nav"
+            aria-label="Scroll dishes right"
+            aria-controls={id}
+            disabled={edges.end}
+            onClick={() => page(1)}
+          >
+            <ArrowRight size={18} />
+          </button>
+        )}
       </div>
     </section>
   );

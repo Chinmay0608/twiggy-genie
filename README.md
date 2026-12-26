@@ -17,7 +17,7 @@ npm run dev                  # http://localhost:3000 (auto-seeds 120 restaurants
 
 ### Test Logins & Getting a Test Token (`/api/eval/token`)
 
-* **UI 1-Click Guest Demo:** Click **"1-Click Guest Demo (Instant Token & Profile)"** on the home screen (works immediately in an incognito window) or sign up with any email/password.
+* **UI Guest & Account Access:** Click **Browse restaurants** / **Explore** on the home page (or click **Log in → Continue as guest**) to start a guest session immediately in an incognito window, or sign up with any email and password.
 * **Programmatic / Automated Test Token:**
 
 ```bash
@@ -61,7 +61,7 @@ curl -X POST http://localhost:3000/api/eval/token \
 | Requirement | Status | Implementation Highlights |
 |---|---|---|
 | **M1 Auth & Profile** | Done | Scrypt password auth + HMAC Bearer tokens + `POST /api/eval/token` + diet (`veg`/`jain`/`eggetarian`/`nonveg`), allergens, address, budget |
-| **M2 Commerce API** | Done | 120 restaurants & 3,000 dishes auto-seeded; Haversine distance ETA (`prep_minutes + travel`); closed-restaurant rejection; `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` simulator |
+| **M2 Commerce API** | Done | 120 restaurants & 3,000 dishes auto-seeded; Haversine distance ETA (`prep_minutes + travel`); `Fastest` / `Top Rated` / `Nearest` sorting; `Seafood` exclusion & diet-safe covers; closed-restaurant rejection; `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` simulator |
 | **M3 MCP Server** | Done | Stateless Streamable HTTP at `/mcp` via `@modelcontextprotocol/sdk` with typed Zod input and output schemas, per-user Bearer auth, `preview_order` -> `place_order` confirmation ID |
 | **M4 Genie Agent** | Done | Streaming NDJSON replies (`Groq` + `Gemini` fallback), quantity changes and same-restaurant swaps, a clarifying question for ambiguous requests, and a server-managed checkout preview |
 | **M5 Code Guardrails** | Done | Hard checks inside `src/lib/guardrails.ts` & `src/lib/commerce.ts` (allergen & diet blocks, closed restaurants, description filtering, address binding, ₹2,000+ second confirmation) |
@@ -69,7 +69,7 @@ curl -X POST http://localhost:3000/api/eval/token \
 | **G1 Tool Trace** | Done | Expandable MCP tool-call trace cards with arguments, pass/blocked status, and latency |
 | **G2 Preference Memory** | Done | User order history updates favorite cuisines, restaurants, and recent dishes in MongoDB |
 | **G3 Live Order SSE** | Done | `GET /api/orders/[id]/stream` pushes real-time status changes directly into the chat |
-| **Bonus Features** | Done | Voice input/TTS (`Web Speech API`), Hinglish comprehension, Time-of-day/weather context banner, Shareable Group Order links (`/group/[code]`) |
+| **Bonus Features** | Done | GPS **"Locate me"** (`/api/location/reverse`) + neighbourhood quick-picks, Voice input/TTS (`Web Speech API`), Hinglish comprehension, Time-of-day/weather meal banner, Shareable Group Order links (`/group/[code]`), City/diet-filtered dish picker |
 
 ---
 
@@ -79,7 +79,8 @@ Evaluated across all **40 intents** in `src/data/intents.json`:
 
 | Mode | Intents Run | Task Success | Constraint Violations | Avg Tool Calls | Avg Latency | Est. Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| Offline Deterministic Planner (`npm run eval`) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.1 ms | \$0.000000 |
+| Offline Deterministic Planner (`npm run eval`) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.2 ms | \$0.000000 |
+| Live LLM (`EVAL_USE_LLM=true npm run eval`, Groq + Fallback) | 40 / 40 | **33 / 40 (82.5%)** | **0** | 1.73 | 1105.2 ms | \$0.016690 |
 
 The offline run uses the shipped dataset and the same commerce and checkout code as the app. It checks cart contents and totals with fees, follows up with explicit confirmation on ordering cases, and reports task failures separately from constraint violations. Latency is in-process.
 

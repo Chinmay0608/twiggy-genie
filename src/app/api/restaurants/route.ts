@@ -62,6 +62,7 @@ export async function GET(req: Request) {
       open_only: searchParams.get("open_only") === "true",
       sort_by,
       limit: num("limit"),
+      include_available_dishes: true,
     });
 
     return NextResponse.json(data);

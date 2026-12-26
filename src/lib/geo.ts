@@ -255,7 +255,11 @@ export function computeDeliveryEta(
   return { distance_km, travel_minutes, eta_minutes };
 }
 
-export function getContextualMealBanner(city: string, now = new Date()): {
+export function getContextualMealBanner(
+  city: string,
+  now = new Date(),
+  prefs?: { diet?: string; allergens?: string[] },
+): {
   slot: string;
   headline: string;
   cuisines: string[];
@@ -266,6 +270,9 @@ export function getContextualMealBanner(city: string, now = new Date()): {
   const hour = new Date(istMs).getUTCHours();
   const normCity = normalizeCity(city);
   const coastal = normCity === "Mumbai" || normCity === "Chennai";
+  const allowSeafood =
+    (!prefs?.diet || prefs.diet === "nonveg") &&
+    !(prefs?.allergens ?? []).some((item) => /shellfish|seafood|prawn|crab|shrimp/i.test(item));
 
   if (hour >= 6 && hour < 11) {
     return {
@@ -295,7 +302,7 @@ export function getContextualMealBanner(city: string, now = new Date()): {
     return {
       slot: "Dinner Time",
       headline: `Comforting dinners in ${normCity}`,
-      cuisines: ["North Indian", "Biryani", "Chinese", "Seafood"],
+      cuisines: allowSeafood ? ["North Indian", "Biryani", "Chinese", "Seafood"] : ["North Indian", "Biryani", "Chinese"],
       weatherNote: "Cooler evening — rich curries, biryani & Chinese",
     };
   }

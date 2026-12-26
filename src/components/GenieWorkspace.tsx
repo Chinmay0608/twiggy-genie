@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
-import { Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import { baseDishName, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 import FoodPicker from "./FoodPicker";
 import SiteFooter from "./SiteFooter";
 import { DELIVERY_CITIES, LandingPage } from "./LandingPage";
@@ -126,6 +126,13 @@ export default function GenieWorkspace() {
 
   // Catalog & cart & orders
   const [restaurants, setRestaurants] = useState<UiRestaurant[]>([]);
+  const [availableDishes, setAvailableDishes] = useState<string[] | null>(null);
+  const [mealContext, setMealContext] = useState<{
+    slot: string;
+    headline: string;
+    cuisines: string[];
+    weatherNote: string;
+  } | null>(null);
   const [selectedRestaurant, setSelectedRestaurant] = useState<UiRestaurant | null>(null);
   const [menuDishes, setMenuDishes] = useState<UiDish[]>([]);
   const [blockedInfo, setBlockedInfo] = useState<string[]>([]);
@@ -209,9 +216,13 @@ export default function GenieWorkspace() {
     if (request !== refreshRequest.current) return false;
     if (shouldRefreshCatalog && !catalogRequest.current) {
       setRestaurants(catalog?.restaurants ?? []);
+      if (Array.isArray(catalog?.available_dishes)) {
+        setAvailableDishes(catalog.available_dishes);
+      }
       setCatalogError(!restRes?.ok);
     }
     setUser(profJson.user);
+    setMealContext(profJson.meal_context ?? null);
     setCity(profJson.user.city);
     const address = profJson.user.address.street;
     setStreet(profJson.user.needsPreferenceSetup && address === defaultCoordsForCity(profJson.user.city).defaultStreet ? "" : address);
@@ -400,9 +411,10 @@ export default function GenieWorkspace() {
       setPendingCoords(null);
       await refreshAll();
       if (!patch.completeSetup) {
+        const nextQuery = patch.city !== user?.city ? "" : searchQuery;
         if (selectedRestaurant && selectedRestaurant.city === patch.city) await openMenu(selectedRestaurant);
         else setSelectedRestaurant(null);
-        await searchCatalog(searchQuery, cuisine, quickDelivery, patch.city);
+        await searchCatalog(nextQuery, cuisine, quickDelivery, patch.city);
         setStatusNotice(notice || "Preferences saved.");
       }
       setPreferencesOpen(false);
@@ -525,7 +537,12 @@ export default function GenieWorkspace() {
       });
       if (!response.ok) throw new Error("Could not load restaurants");
       const data = await response.json();
-      if (!request.signal.aborted) setRestaurants(data.restaurants || []);
+      if (!request.signal.aborted) {
+        setRestaurants(data.restaurants || []);
+        if (Array.isArray(data.available_dishes)) {
+          setAvailableDishes(data.available_dishes);
+        }
+      }
     } catch {
       if (!request.signal.aborted) setCatalogError(true);
     } finally {
@@ -722,6 +739,8 @@ export default function GenieWorkspace() {
     setMenuDishes([]);
     setBlockedInfo([]);
     setRestaurants([]);
+    setAvailableDishes(null);
+    setMealContext(null);
     catalogRequest.current?.abort();
     catalogRequest.current = null;
     menuRequest.current?.abort();
@@ -999,7 +1018,9 @@ export default function GenieWorkspace() {
   const budgetActive = withinBudget && !user.isEvalUser;
   const toggleBudget = () => void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { withinBudget: !withinBudget });
   const shippingLabel = user.needsPreferenceSetup ? "Add your delivery address" : user.address.street;
-  const menuCover = selectedRestaurant ? restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine) : null;
+  const menuCover = selectedRestaurant
+    ? restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine, selectedRestaurant.matching_dishes, user.diet)
+    : null;
   const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
   const statusNames: Record<OrderRecord["status"], string> = {
     PLACED: "Order placed", ACCEPTED: "Accepted", PREPARING: "Preparing your food", OUT_FOR_DELIVERY: "Out for delivery", DELIVERED: "Delivered", CANCELLED: "Cancelled",
@@ -1058,7 +1079,39 @@ export default function GenieWorkspace() {
             </div>
           </section>
 
-          <FoodPicker query={cuisine ? "" : searchQuery} onPick={(title) => {
+          {mealContext && (
+            <section className="meal-banner" aria-label="Time of day suggestions">
+              <div className="meal-banner-copy">
+                <span className="meal-slot"><Clock size={14} /> {mealContext.slot}</span>
+                <div>
+                  <b>{mealContext.headline}</b>
+                  <p>{mealContext.weatherNote}</p>
+                </div>
+              </div>
+              <div className="filter-row">
+                {mealContext.cuisines.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="filter-chip"
+                    aria-pressed={cuisine === item}
+                    onClick={() => {
+                      const nextCuisine = cuisine === item ? "" : item;
+                      void searchCatalog("", nextCuisine);
+                      if (nextCuisine) {
+                        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                        document.getElementById("restaurants-heading")?.scrollIntoView({ block: "start", behavior: reduceMotion ? "instant" : "smooth" });
+                      }
+                    }}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <FoodPicker query={cuisine ? "" : searchQuery} availableDishes={availableDishes} onPick={(title) => {
             const clearing = !cuisine && searchQuery.toLowerCase() === title.toLowerCase();
             void searchCatalog(clearing ? "" : title, "");
             if (!clearing) {
@@ -1151,7 +1204,10 @@ export default function GenieWorkspace() {
               </div> :
               <div className="restaurant-grid" aria-busy={catalogLoading}>
                 {restaurants.map((restaurant) => {
-                  const cover = restaurantCover(restaurant.id, restaurant.cuisine);
+                  const cover = restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, user.diet);
+                  const coverMatchesSafeDish =
+                    !restaurant.matching_dishes ||
+                    restaurant.matching_dishes.some((dish) => baseDishName(dish.name).toLowerCase() === cover.dish.toLowerCase());
                   const etaLabel = restaurant.is_open
                     ? restaurant.distance_km !== undefined && restaurant.eta_minutes
                       ? `${restaurant.distance_km.toFixed(1)} km · ${restaurant.eta_minutes} min`
@@ -1161,7 +1217,7 @@ export default function GenieWorkspace() {
                     : "Closed";
                   return <button key={restaurant.id} type="button" className="restaurant-card" onClick={() => void openMenu(restaurant)} aria-label={restaurant.name + " (" + restaurant.id + ")"}>
                   <div className="restaurant-image"><FoodImage src={cover.src} />
-                    {cover.dish && restaurant.matching_dishes?.some((dish) => dish.name === cover.dish) && <span className="cover-dish" title={cover.dish}>{cover.dish}</span>}
+                    {cover.dish && coverMatchesSafeDish && <span className="cover-dish" title={cover.dish}>{cover.dish}</span>}
                     <span className="image-label">{etaLabel}</span>
                   </div>
                   <div className="restaurant-meta"><div><h3>{restaurant.name}</h3><p>{restaurant.cuisine}</p></div>
