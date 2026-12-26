@@ -18,6 +18,10 @@ export async function GET(req: Request) {
     const store = getStore();
     const authUser = await authenticateRequest(req, store);
     const { searchParams } = new URL(req.url);
+    const withinBudget = searchParams.get("within_budget") === "true";
+    if (!authUser && (withinBudget || req.headers.has("authorization"))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const city = normalizeCity(searchParams.get("city") || authUser?.city || "Bengaluru");
     const coords = defaultCoordsForCity(city);
 
@@ -40,11 +44,15 @@ export async function GET(req: Request) {
       return v !== null && v !== "" && Number.isFinite(Number(v)) ? Number(v) : undefined;
     };
 
+    const rawSort = searchParams.get("sort_by");
+    const sort_by = rawSort === "eta" || rawSort === "distance" || rawSort === "rating" ? rawSort : undefined;
+
     const data = await searchRestaurants(store, effectiveUser, {
       city,
       cuisine: searchParams.get("cuisine") || undefined,
       query: searchParams.get("query") || undefined,
       max_price: num("max_price"),
+      max_total: withinBudget ? authUser?.budget : undefined,
       max_eta_minutes: num("max_eta_minutes"),
       min_rating: num("min_rating"),
       min_spice: num("min_spice"),
@@ -52,6 +60,7 @@ export async function GET(req: Request) {
       veg_only: searchParams.get("veg_only") === "true",
       jain_only: searchParams.get("jain_only") === "true",
       open_only: searchParams.get("open_only") === "true",
+      sort_by,
       limit: num("limit"),
     });
 

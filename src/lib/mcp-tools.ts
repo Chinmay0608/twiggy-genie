@@ -349,7 +349,7 @@ export async function executeAgentTool(
   user: UserProfile,
   name: string,
   rawArgs: Record<string, unknown>,
-  policy?: { source?: "chat"; maxTotal?: number },
+  policy?: { source?: "chat"; maxTotal?: number; searchQuantity?: number },
 ): Promise<{ ok: boolean; data: unknown }> {
   const args = cleanToolArgs(rawArgs);
   try {
@@ -357,12 +357,16 @@ export async function executeAgentTool(
       case "search_restaurants":
         return {
           ok: true,
-          data: await searchRestaurants(store, user, z.object(SearchRestaurantsInput).parse(args)),
+          data: await searchRestaurants(store, user, {
+            ...z.object(SearchRestaurantsInput).parse(args), max_total: policy?.maxTotal, quantity: policy?.searchQuantity,
+          }),
         };
       case "get_menu":
         return {
           ok: true,
-          data: await getMenu(store, user, z.object(GetMenuInput).parse(args)),
+          data: await getMenu(store, user, {
+            ...z.object(GetMenuInput).parse(args), max_total: policy?.maxTotal, quantity: policy?.searchQuantity,
+          }),
         };
       case "add_to_cart":
         return {

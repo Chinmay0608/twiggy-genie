@@ -6,10 +6,56 @@ import { POST as mcpPost } from "@/app/mcp/route";
 import { POST as signupPost } from "@/app/api/auth/signup/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as profileGet, PATCH as profilePatch } from "@/app/api/profile/route";
+import { GET as restaurantsGet } from "@/app/api/restaurants/route";
+import { GET as menuGet } from "@/app/api/restaurants/[id]/menu/route";
+import { calculatePricing } from "@/lib/commerce";
+import type { Dish } from "@/lib/types";
 import { GET as reverseLocationGet } from "@/app/api/location/reverse/route";
 import { resolveDetectedLocation } from "@/lib/geo";
 
 describe("Required HTTP & MCP endpoint contract", () => {
+  it("uses the completed signup preferences in Explore discovery and menus", async () => {
+    const signup = await signupPost(new Request("http://localhost/api/auth/signup", {
+      method: "POST", body: JSON.stringify({ email: "explore-preferences@example.com", password: "test-password" }),
+    }));
+    expect(signup.status).toBe(201);
+    const { token } = await signup.json();
+    const headers = { Authorization: `Bearer ${token}` };
+    const city = "Bengaluru";
+    const budget = 250;
+    const profile = await profilePatch(new Request("http://localhost/api/profile", {
+      method: "PATCH", headers, body: JSON.stringify({ city, diet: "jain", allergens: ["dairy"], budget, completeSetup: true }),
+    }));
+    expect(profile.ok).toBe(true);
+    const within = await restaurantsGet(new Request("http://localhost/api/restaurants?within_budget=true&limit=40", { headers }));
+    const { restaurants } = await within.json() as { restaurants: { id: string; matching_dishes: Dish[] }[] };
+    expect(restaurants.length).toBeGreaterThan(0);
+    function expectCompatible(dishes: Dish[]) {
+      expect(dishes.length).toBeGreaterThan(0);
+      for (const dish of dishes) {
+        expect(dish.veg_type).toBe("veg");
+        expect(dish.jain_friendly).toBe(true);
+        expect(dish.allergens).not.toContain("dairy");
+      }
+    }
+    const dishes = restaurants.flatMap((restaurant) => restaurant.matching_dishes);
+    expectCompatible(dishes);
+    expect(dishes.every((dish) => calculatePricing(dish.price, 1).total <= budget)).toBe(true);
+    const menus = await Promise.all(restaurants.map(async ({ id }) => {
+      const params = Promise.resolve({ id });
+      const fetchMenu = async (query = "") => (await menuGet(new Request("http://localhost/api/restaurants/menu" + query, { headers }), { params })).json();
+      const filtered = await fetchMenu("?within_budget=true");
+      const all = await fetchMenu();
+      expectCompatible(filtered.safe_dishes);
+      expect(filtered.safe_dishes).toEqual(all.safe_dishes.filter((dish: Dish) => calculatePricing(dish.price, 1).total <= budget));
+      return all;
+    }));
+    const allDishes = menus.flatMap((menu) => menu.safe_dishes) as Dish[];
+    expectCompatible(allDishes);
+    expect(allDishes.some((dish) => calculatePricing(dish.price, 1).total > budget)).toBe(true);
+    expect(menus.flatMap((menu) => menu.blocked_matches).map((dish) => dish.code)).toEqual(expect.arrayContaining(["ALLERGEN_CONFLICT", "DIET_VIOLATION"]));
+  });
+
   it("POST /api/eval/token issues bearer token usable on /mcp and /api/profile", async () => {
     const tokenRes = await evalTokenPost(
       new Request("http://localhost:3000/api/eval/token", {
@@ -205,5 +251,55 @@ describe("Required HTTP & MCP endpoint contract", () => {
       lat: 12.9352,
       lng: 77.6245,
     });
+  });
+
+  it("supports sort_by (eta, distance, rating) and veg_only / jain_only filtering on GET /api/restaurants", async () => {
+    const tokenRes = await evalTokenPost(
+      new Request("http://localhost:3000/api/eval/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ diet: "nonveg", allergens: [], city: "Bengaluru" }),
+      }),
+    );
+    const { token } = await tokenRes.json();
+
+    const byEtaRes = await restaurantsGet(
+      new Request("http://localhost:3000/api/restaurants?city=Bengaluru&sort_by=eta&limit=24", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(byEtaRes.status).toBe(200);
+    const byEta = await byEtaRes.json();
+    const openEta = byEta.restaurants.filter((r: { is_open: boolean }) => r.is_open);
+    expect(openEta.length).toBeGreaterThan(2);
+    for (let i = 1; i < openEta.length; i++) {
+      expect(openEta[i].eta_minutes).toBeGreaterThanOrEqual(openEta[i - 1].eta_minutes);
+    }
+
+    const byDistRes = await restaurantsGet(
+      new Request("http://localhost:3000/api/restaurants?city=Bengaluru&sort_by=distance&limit=24", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(byDistRes.status).toBe(200);
+    const byDist = await byDistRes.json();
+    const openDist = byDist.restaurants.filter((r: { is_open: boolean }) => r.is_open);
+    for (let i = 1; i < openDist.length; i++) {
+      expect(openDist[i].distance_km).toBeGreaterThanOrEqual(openDist[i - 1].distance_km);
+    }
+
+    const jainRes = await restaurantsGet(
+      new Request("http://localhost:3000/api/restaurants?city=Bengaluru&jain_only=true&limit=24", {
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+    expect(jainRes.status).toBe(200);
+    const jainData = await jainRes.json();
+    expect(jainData.restaurants.length).toBeGreaterThan(0);
+    for (const r of jainData.restaurants) {
+      for (const dish of r.matching_dishes) {
+        expect(dish.jain_friendly).toBe(true);
+      }
+    }
   });
 });

@@ -37,6 +37,8 @@ export interface SearchRestaurantsParams {
   cuisine?: string;
   query?: string;
   max_price?: number;
+  max_total?: number;
+  quantity?: number;
   max_eta_minutes?: number;
   min_rating?: number;
   min_spice?: number;
@@ -44,6 +46,7 @@ export interface SearchRestaurantsParams {
   veg_only?: boolean;
   jain_only?: boolean;
   open_only?: boolean;
+  sort_by?: "rating" | "eta" | "distance";
   limit?: number;
 }
 
@@ -113,6 +116,7 @@ export async function searchRestaurants(
 
     const matching = safeDishes.filter((d) => {
       if (params.max_price !== undefined && d.price > params.max_price) return false;
+      if (params.max_total !== undefined && calculatePricing(d.price * (params.quantity ?? 1), 1).total > params.max_total) return false;
       if (inferredMinSpice !== undefined && d.spice_level < inferredMinSpice) return false;
       if (inferredMaxSpice !== undefined && d.spice_level > inferredMaxSpice) return false;
       if (params.max_eta_minutes !== undefined) {
@@ -149,6 +153,20 @@ export async function searchRestaurants(
 
   results.sort((a, b) => {
     if (a.is_open !== b.is_open) return a.is_open ? -1 : 1;
+    if (params.sort_by === "eta") {
+      return (
+        (a.eta_minutes ?? 999) - (b.eta_minutes ?? 999) ||
+        b.rating - a.rating ||
+        (a.distance_km ?? 999) - (b.distance_km ?? 999)
+      );
+    }
+    if (params.sort_by === "distance") {
+      return (
+        (a.distance_km ?? 999) - (b.distance_km ?? 999) ||
+        (a.eta_minutes ?? 999) - (b.eta_minutes ?? 999) ||
+        b.rating - a.rating
+      );
+    }
     return b.rating - a.rating || (a.eta_minutes ?? 999) - (b.eta_minutes ?? 999);
   });
 
@@ -188,6 +206,8 @@ export async function getMenu(
     restaurant_id: string;
     query?: string;
     max_price?: number;
+    max_total?: number;
+    quantity?: number;
     min_spice?: number;
     max_spice?: number;
     max_eta_minutes?: number;
@@ -221,6 +241,7 @@ export async function getMenu(
     }
 
     if (params.max_price !== undefined && dish.price > params.max_price) continue;
+    if (params.max_total !== undefined && calculatePricing(dish.price * (params.quantity ?? 1), 1).total > params.max_total) continue;
     if (params.min_spice !== undefined && dish.spice_level < params.min_spice) continue;
     if (params.max_spice !== undefined && dish.spice_level > params.max_spice) continue;
     if (q && !dish.name.toLowerCase().includes(q)) continue;

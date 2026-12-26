@@ -1,8 +1,9 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { runGenieTurn, type ChatTurnMessage } from "@/lib/agent";
-import { addToCart, getMenu } from "@/lib/commerce";
+import { addToCart, calculatePricing, getMenu } from "@/lib/commerce";
 import { createMemoryStoreForTest } from "@/lib/db";
 import { createEvalOrSignupUser } from "@/lib/request-auth";
+import type { Dish } from "@/lib/types";
 
 const complete = vi.hoisted(() => vi.fn());
 vi.mock("groq-sdk", () => ({
@@ -18,7 +19,7 @@ afterEach(() => {
 
 async function dosaFixture() {
   const store = createMemoryStoreForTest();
-  const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+  const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", budget: 900 });
   const menu = await getMenu(store, user, { restaurant_id: "R001", query: "Masala Dosa" });
   const item = menu.safe_dishes.find((dish) => dish.name === "Masala Dosa (Combo)")!;
   await addToCart(store, user, { dish_id: item.id });
@@ -35,6 +36,69 @@ async function dosaFixture() {
 }
 
 describe("Genie conversation follow-ups", () => {
+  it("uses the saved diet, allergens and delivered budget for fallback recommendations and orders", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "jain", allergens: ["dairy"], budget: 420 });
+    const run = (content: string) => runGenieTurn({ store, user, preferredProvider: "fallback", messages: [{ role: "user", content }] });
+    const answer = await run("Suggest a dish within my budget");
+    expect(answer.reply).toContain("including delivery and tax");
+    expect((await store.getCart(user.id)).items).toHaveLength(0);
+    const search = answer.traces.find((trace) => trace.tool === "search_restaurants")?.result as { restaurants: { matching_dishes: Dish[] }[] };
+    const dishes = search.restaurants.flatMap((restaurant) => restaurant.matching_dishes);
+    expect(dishes.length).toBeGreaterThan(0);
+    for (const dish of dishes) {
+      expect(dish).toMatchObject({ veg_type: "veg", jain_friendly: true });
+      expect(dish.allergens).not.toContain("dairy");
+      expect(calculatePricing(dish.price, 1).total).toBeLessThanOrEqual(user.budget);
+    }
+    const result = await run("Order something for 2 people");
+    expect(result.checkout_id, result.reply).toBeTruthy();
+    const preview = result.traces.find((trace) => trace.tool === "preview_order")?.result as { total: number };
+    expect(preview.total).toBeLessThanOrEqual(user.budget);
+    expect((await store.getCart(user.id)).items).toEqual([expect.objectContaining({ quantity: 2, jain_friendly: true, allergens: expect.not.arrayContaining(["dairy"]) })]);
+    await run("Make it 50");
+    expect((await store.getCart(user.id)).items[0].quantity).toBe(2);
+  });
+
+  it("filters provider menu calls and rejects over-budget provider cart writes even without price arguments", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", allergens: [], budget: 350 });
+    const menu = await getMenu(store, user, { restaurant_id: "R001" });
+    const item = menu.safe_dishes.find((dish) => dish.name === "Masala Dosa (Combo)")!;
+    expect(item.price).toBeLessThanOrEqual(user.budget);
+    expect(calculatePricing(item.price, 1).total).toBeGreaterThan(user.budget);
+    complete.mockResolvedValueOnce({ choices: [{ message: { content: null, tool_calls: [
+      { id: "menu", type: "function", function: { name: "get_menu", arguments: JSON.stringify({ restaurant_id: "R001" }) } },
+      { id: "add", type: "function", function: { name: "add_to_cart", arguments: JSON.stringify({ dish_id: item.id }) } },
+    ] } }] }).mockResolvedValueOnce({ choices: [{ message: { content: "That combo exceeds your budget." } }] });
+    const answer = await runGenieTurn({ store, user, preferredProvider: "groq", messages: [{ role: "user", content: "Order a masala dosa combo" }] });
+    const menuResult = answer.traces.find((trace) => trace.tool === "get_menu")?.result as { safe_dishes: Dish[] };
+    expect(menuResult.safe_dishes.map((dish) => dish.id)).not.toContain(item.id);
+    expect(answer.traces.find((trace) => trace.tool === "add_to_cart")?.result).toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect((await store.getCart(user.id)).items).toHaveLength(0);
+  });
+
+  it("returns a verified recommendation when the provider overlooks eligible catalogue matches", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "jain", allergens: ["dairy"], budget: 420 });
+    complete.mockResolvedValueOnce({ choices: [{ message: { content: null, tool_calls: [{
+      id: "search", type: "function", function: { name: "search_restaurants", arguments: '{"open_only":true,"limit":40}' },
+    }] } }] }).mockResolvedValueOnce({ choices: [{ message: { content: "I couldn't find a dish within your budget." } }] });
+    const answer = await runGenieTurn({
+      store, user, preferredProvider: "groq", messages: [{ role: "user", content: "Recommend a lunch dish within my saved budget" }],
+    });
+    const { restaurants } = answer.traces[0].result as { restaurants: { cuisine: string; name: string; matching_dishes: Dish[] }[] };
+    const verified = restaurants.filter((restaurant) => restaurant.cuisine !== "Desserts")
+      .flatMap((restaurant) => restaurant.matching_dishes.map((dish) => ({
+        name: dish.name, restaurant: restaurant.name, total: calculatePricing(dish.price, 1).total,
+      })));
+    expect(verified.some(({ name, restaurant, total }) => answer.reply.includes(`${name} from ${restaurant}`) &&
+      total <= user.budget && answer.reply.includes(`₹${total} including delivery and tax`))).toBe(true);
+    expect((await store.getCart(user.id)).items).toHaveLength(0);
+  });
+
   it("answers the sharing question from the existing cart without editing it", async () => {
     const { store, user, before, query } = await dosaFixture();
     vi.stubEnv("GROQ_API_KEY", "test-key");
@@ -70,6 +134,41 @@ describe("Genie conversation follow-ups", () => {
     }
   });
 
+  it("handles a colloquial order for three within a stated ₹1,000 total", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", budget: 500 });
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "fallback",
+      messages: [{ role: "user", content: "can u order something veg for 3 people budget is 1000" }],
+    });
+    expect(result.checkout_id).toBeDefined();
+    const preview = result.traces.find((trace) => trace.tool === "preview_order" && trace.ok);
+    expect((preview?.result as { total: number }).total).toBeLessThanOrEqual(1000);
+    const cart = await store.getCart(user.id);
+    expect(cart.items.reduce((total, item) => total + item.quantity, 0)).toBe(3);
+    expect(cart.items.every((item) => item.veg_type === "veg")).toBe(true);
+  });
+
+  it("matches an order for dosa to an actual dosa", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "fallback", messages: [{ role: "user", content: "order dosa" }],
+    });
+    expect(result.checkout_id).toBeDefined();
+    expect((await store.getCart(user.id)).items[0]?.dish_name).toMatch(/dosa/i);
+  });
+
+  it("retries an incomplete model reply instead of returning a sentence fragment", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-key");
+    const { query } = await dosaFixture();
+    complete.mockResolvedValueOnce({ choices: [{ finish_reason: "length", message: { content: "Here is your" } }] });
+    complete.mockResolvedValueOnce({ choices: [{ finish_reason: "stop", message: { content: "Your total is ₹389." } }] });
+    const answer = await query("What is the total?", "auto");
+    expect(answer.reply).toBe("Your total is ₹389.");
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
   it("uses prior context with live AI and blocks a proposed write on an informational turn", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-key");
     const { store, user, item, before, query } = await dosaFixture();
@@ -101,4 +200,3 @@ describe("Genie conversation follow-ups", () => {
     expect((await store.getCart(user.id)).items[0].quantity).toBe(2);
   });
 });
-

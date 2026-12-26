@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     });
   }
   if (!user) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), {
+    return new Response(JSON.stringify({ code: "SESSION_EXPIRED", error: "Your session expired. Please sign in again." }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
     });
@@ -41,7 +41,7 @@ export async function POST(req: Request) {
   const raw = await req.json().catch(() => null);
   const parsed = ChatRequestSchema.safeParse(raw);
   if (!parsed.success) {
-    return new Response(JSON.stringify({ error: "Invalid chat payload", issues: parsed.error.issues }), {
+    return new Response(JSON.stringify({ code: "INVALID_CHAT_REQUEST", error: "Genie couldn’t read that request." }), {
       status: 400,
       headers: { "Content-Type": "application/json" },
     });
@@ -61,12 +61,12 @@ export async function POST(req: Request) {
             controller.enqueue(encoder.encode(JSON.stringify(ev) + "\n"));
           },
         });
-      } catch (err) {
+      } catch {
         controller.enqueue(
           encoder.encode(
             JSON.stringify({
               type: "error",
-              error: err instanceof Error ? err.message : "Agent error",
+              error: "Genie couldn’t finish the request. Check your cart before trying again.",
             }) + "\n",
           ),
         );

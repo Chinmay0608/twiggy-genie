@@ -58,7 +58,7 @@ export const orderMoney = (value: number) => "₹" + value.toLocaleString("en-IN
 
 
 export function ShopDialog({ title, close, className = "", children, headerAction }: {
-  title: string; close: () => void; className?: string; children: ReactNode; headerAction?: ReactNode;
+  title: string; close?: () => void; className?: string; children: ReactNode; headerAction?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -73,10 +73,12 @@ export function ShopDialog({ title, close, className = "", children, headerActio
     };
   }, []);
   return <dialog ref={ref} className={"shop-dialog " + className} aria-labelledby={titleId}
-    onCancel={(event) => { event.preventDefault(); close(); }}
-    onClick={(event) => { if (event.target === event.currentTarget) close(); }}>
+    onCancel={(event) => { event.preventDefault(); close?.(); }}
+    onClick={(event) => { if (event.target === event.currentTarget) close?.(); }}>
     <section className="dialog-body">
-      <header className="dialog-head"><h2 id={titleId}>{title}</h2><div className="dialog-head-actions">{headerAction}<button type="button" className="icon-button" aria-label="Close" onClick={close}><X size={21} /></button></div></header>
+      <header className="dialog-head"><h2 id={titleId}>{title}</h2>
+        {(headerAction || close) && <div className="dialog-head-actions">{headerAction}{close && <button type="button" className="icon-button" aria-label="Close" onClick={close}><X size={21} /></button>}</div>}
+      </header>
       <div className="dialog-content">{children}</div>
     </section>
   </dialog>;

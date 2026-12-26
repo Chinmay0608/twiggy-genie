@@ -14,6 +14,10 @@ export async function GET(
     const store = getStore();
     const authUser = await authenticateRequest(req, store);
     const { searchParams } = new URL(req.url);
+    const withinBudget = searchParams.get("within_budget") === "true";
+    if (!authUser && (withinBudget || req.headers.has("authorization"))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const city = authUser?.city ?? "Bengaluru";
     const coords = defaultCoordsForCity(city);
 
@@ -40,6 +44,7 @@ export async function GET(
       restaurant_id: decodeURIComponent(id),
       query: searchParams.get("query") || undefined,
       max_price: num("max_price"),
+      max_total: withinBudget ? authUser?.budget : undefined,
       min_spice: num("min_spice"),
       max_spice: num("max_spice"),
       max_eta_minutes: num("max_eta_minutes"),

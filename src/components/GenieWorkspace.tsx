@@ -2,14 +2,17 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
+  AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
   Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
   Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils,
   Volume2, VolumeX, X,
 } from "lucide-react";
-import { CITY_NEIGHBORHOODS } from "@/lib/geo";
+import { CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
-import { Brand, dietLabel, FOOD_CATEGORIES, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import { Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import FoodPicker from "./FoodPicker";
+import SiteFooter from "./SiteFooter";
+import { DELIVERY_CITIES, LandingPage } from "./LandingPage";
 
 interface UiDish {
   id: string;
@@ -36,8 +39,17 @@ interface UiRestaurant {
   is_open: boolean;
   open_hours: string;
   eta_minutes?: number;
+  distance_km?: number;
   matching_dishes?: UiDish[];
 }
+
+type SortOption = "rating" | "eta" | "distance";
+
+const SORT_OPTIONS: ReadonlyArray<{ id: SortOption; label: string }> = [
+  { id: "eta", label: "Fastest" },
+  { id: "rating", label: "Top Rated" },
+  { id: "distance", label: "Nearest" },
+];
 
 interface UiMessage {
   id: string;
@@ -45,6 +57,7 @@ interface UiMessage {
   content: string;
   traces?: ToolTraceEvent[];
   checkout_id?: string;
+  failed?: boolean;
   provider?: string;
   model?: string;
   latency_ms?: number;
@@ -62,9 +75,14 @@ interface OrderPreviewState {
   warnings: string[];
 }
 
-const CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
 const ALLERGENS = ["peanut", "tree_nut", "dairy", "gluten", "soy", "egg", "shellfish"];
 const DIETS: DietType[] = ["veg", "jain", "eggetarian", "nonveg"];
+
+const WELCOME_MESSAGE: UiMessage = {
+  id: "welcome",
+  role: "assistant",
+  content: "Hi! Tell me what you’re craving. I can find dishes that fit your budget, diet, and delivery time.",
+};
 
 const SAMPLE_PROMPTS = [
   "Order something spicy under ₹300 that arrives in 30 minutes",
@@ -76,7 +94,8 @@ const SAMPLE_PROMPTS = [
 export default function GenieWorkspace() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [token, setToken] = useState<string>("");
-  const [loadingSession, setLoadingSession] = useState(true);
+  const [authOpen, setAuthOpen] = useState(false);
+  const refreshRequest = useRef(0);
 
   // Auth form
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
@@ -113,6 +132,11 @@ export default function GenieWorkspace() {
   const [searchQuery, setSearchQuery] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [quickDelivery, setQuickDelivery] = useState(false);
+  const [withinBudget, setWithinBudget] = useState(true);
+  const [sortBy, setSortBy] = useState<SortOption>("rating");
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [draftSort, setDraftSort] = useState<SortOption>("rating");
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [menuLoading, setMenuLoading] = useState(false);
@@ -129,14 +153,8 @@ export default function GenieWorkspace() {
   const [groupCode, setGroupCode] = useState<string | null>(null);
 
   // Chat & voice
-  const [messages, setMessages] = useState<UiMessage[]>([
-    {
-      id: "welcome",
-      role: "assistant",
-      content:
-        "Hi! Tell me what you’re craving. I can find dishes that fit your budget, diet, and delivery time.",
-    },
-  ]);
+  const [messages, setMessages] = useState<UiMessage[]>([WELCOME_MESSAGE]);
+  const reopenGenieAfterLogin = useRef(false);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [listening, setListening] = useState(false);
@@ -157,64 +175,89 @@ export default function GenieWorkspace() {
     if (genieOpen && conversation) conversation.scrollTop = conversation.scrollHeight;
   }, [messages, genieOpen]);
 
-  async function refreshAll(overrideToken?: string) {
-    const headers: Record<string, string> = overrideToken
+  async function refreshAll(overrideToken?: string, restoreSession = false) {
+    const request = ++refreshRequest.current;
+    const signal = AbortSignal.timeout(8000);
+    let headers: Record<string, string> = overrideToken
       ? { Authorization: `Bearer ${overrideToken}` }
       : authHeaders;
 
-    let profRes = await fetch("/api/profile", { headers });
-    if (profRes.status === 401 && !overrideToken && headers.Authorization) {
-      localStorage.removeItem("twiggy_token");
+    let profRes = await fetch("/api/profile", { headers, signal });
+    if (request !== refreshRequest.current) return false;
+    if (profRes.status === 401 && (!overrideToken || restoreSession) && headers.Authorization) {
+      const saved = localStorage.getItem("twiggy_token");
+      if (saved && headers.Authorization === "Bearer " + saved) localStorage.removeItem("twiggy_token");
       setToken("");
-      profRes = await fetch("/api/profile");
+      headers = {};
+      profRes = await fetch("/api/profile", { signal });
+      if (request !== refreshRequest.current) return false;
     }
     if (!profRes.ok) {
       setUser(null);
-      setLoadingSession(false);
       return false;
     }
     const profJson = await profRes.json();
+    const filters = new URLSearchParams({ city: profJson.user.city, sort_by: sortBy });
+    if (withinBudget && !profJson.user.isEvalUser) filters.set("within_budget", "true");
+    const shouldRefreshCatalog = !searchQuery && !cuisine && !quickDelivery;
+    const [restRes, cartRes, ordRes] = await Promise.all([
+      shouldRefreshCatalog ? fetch("/api/restaurants?" + filters, { headers, signal }).catch(() => null) : null,
+      fetch("/api/cart", { headers, signal }).catch(() => null),
+      fetch("/api/orders", { headers, signal }).catch(() => null),
+    ]);
+    const catalog = restRes?.ok ? await restRes.json() : null;
+    if (request !== refreshRequest.current) return false;
+    if (shouldRefreshCatalog && !catalogRequest.current) {
+      setRestaurants(catalog?.restaurants ?? []);
+      setCatalogError(!restRes?.ok);
+    }
     setUser(profJson.user);
     setCity(profJson.user.city);
-    setStreet(profJson.user.address.street);
+    const address = profJson.user.address.street;
+    setStreet(profJson.user.needsPreferenceSetup && address === defaultCoordsForCity(profJson.user.city).defaultStreet ? "" : address);
     setDiet(profJson.user.diet);
     setAllergens(profJson.user.allergens);
     setBudget(profJson.user.budget);
 
-    const [restRes, cartRes, ordRes] = await Promise.all([
-      !searchQuery && !cuisine && !quickDelivery
-        ? fetch("/api/restaurants?city=" + encodeURIComponent(profJson.user.city), { headers })
-        : Promise.resolve(null),
-      fetch("/api/cart", { headers }),
-      fetch("/api/orders", { headers }),
-    ]);
-
-    if (restRes?.ok && !catalogRequest.current) {
-      const rj = await restRes.json();
-      setRestaurants(rj.restaurants || []);
-    }
-    if (cartRes.ok) {
+    if (cartRes?.ok) {
       const cj = await cartRes.json();
       setCart(cj.cart);
       setPricing(cj.pricing);
       setCartEta(cj.eta_minutes);
     }
-    if (ordRes.ok) {
+    if (ordRes?.ok) {
       const oj = await ordRes.json();
       const orders = (oj.orders || []) as OrderRecord[];
       setOrderHistory(orders);
       setActiveOrder((current) => orders.find((order) => order.order_id === current?.order_id) ?? orders[0] ?? null);
     }
-    setLoadingSession(false);
     return true;
   }
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem("twiggy_token") || "" : "";
     if (saved) setToken(saved);
-    refreshAll(saved || undefined).catch(() => setLoadingSession(false));
+    void refreshAll(saved || undefined, true).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (sortMenuRef.current && !sortMenuRef.current.contains(event.target as Node)) {
+        setSortMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSortMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [sortMenuOpen]);
 
   // G3: Live order tracking via SSE pushed straight into chat and right tracker
   const activeOrderId = activeOrder?.order_id;
@@ -248,12 +291,14 @@ export default function GenieWorkspace() {
     return () => es.close();
   }, [activeOrderId, activeOrderStatus]);
 
-  async function authenticate(endpoint: string, payload: Record<string, unknown>, guest = false) {
+  async function authenticate(
+    endpoint: string, payload: Record<string, unknown>, guest = false, onReady?: (session: string) => void,
+  ) {
     setAuthError("");
     setAuthPending(true);
     try {
       const response = await fetch(endpoint, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10000), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -263,7 +308,15 @@ export default function GenieWorkspace() {
       if (guest) document.cookie = "twiggy_token=" + encodeURIComponent(data.token) + "; path=/; max-age=604800; SameSite=Lax";
       localStorage.setItem("twiggy_token", data.token);
       setToken(data.token);
-      await refreshAll(data.token);
+      const signedIn = await refreshAll(data.token);
+      if (signedIn) {
+        setAuthOpen(false);
+        onReady?.(data.token);
+      }
+      if (signedIn && reopenGenieAfterLogin.current) {
+        reopenGenieAfterLogin.current = false;
+        setGenieOpen(true);
+      }
     } catch {
       setAuthError("Could not connect. Please try again.");
     } finally {
@@ -271,15 +324,26 @@ export default function GenieWorkspace() {
     }
   }
 
-  async function quickStartDemo() {
-    await authenticate("/api/eval/token", { diet, allergens, city, budget }, true);
+  function browseAsGuest(query = "", category = "", openGenie = false) {
+    if (authPending) return;
+    const selectedCity = city;
+    void authenticate("/api/eval/token", { diet, allergens, city: selectedCity, budget }, true, (session) => {
+      if (query || category) void searchCatalog(query, category, false, selectedCity, session);
+      if (openGenie) setGenieOpen(true);
+    });
+  }
+
+  function openAuth(mode: "login" | "signup") {
+    setAuthMode(mode);
+    setAuthError("");
+    setAuthOpen(true);
   }
 
   async function handleAuthSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (authPending) return;
     const payload = authMode === "signup"
-      ? { email, password, name }
+      ? { email, password, name, city }
       : { email, password };
     await authenticate("/api/auth/" + authMode, payload);
   }
@@ -325,6 +389,7 @@ export default function GenieWorkspace() {
       const { notice, ...payload } = patch;
       const response = await fetch("/api/profile", {
         method: "PATCH", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10000),
       });
       if (!response.ok) {
         setStatusNotice("Could not save your preferences. Check the address and budget.");
@@ -332,8 +397,6 @@ export default function GenieWorkspace() {
       }
       setPreview(null);
       setHighValueChecked(false);
-      setPreferencesOpen(false);
-      setLocationOpen(false);
       setPendingCoords(null);
       await refreshAll();
       if (!patch.completeSetup) {
@@ -342,6 +405,8 @@ export default function GenieWorkspace() {
         await searchCatalog(searchQuery, cuisine, quickDelivery, patch.city);
         setStatusNotice(notice || "Preferences saved.");
       }
+      setPreferencesOpen(false);
+      setLocationOpen(false);
     } catch {
       setStatusNotice("Could not save your preferences. Please try again.");
     } finally {
@@ -425,19 +490,39 @@ export default function GenieWorkspace() {
     }
   }
 
-  async function searchCatalog(query: string, category = cuisine, fast = quickDelivery, cityOverride = user?.city ?? city) {
+  async function searchCatalog(
+    query: string,
+    category = cuisine,
+    fast = quickDelivery,
+    cityOverride = user?.city ?? city,
+    session?: string,
+    opts?: { sort?: SortOption; withinBudget?: boolean },
+  ) {
+    const nextSort = opts?.sort ?? sortBy;
+    const nextWithinBudget = opts?.withinBudget ?? withinBudget;
     setSearchQuery(query);
     setCuisine(category);
     setQuickDelivery(fast);
+    setSortBy(nextSort);
+    setWithinBudget(nextWithinBudget);
     setCatalogLoading(true);
     setCatalogError(false);
     catalogRequest.current?.abort();
     const request = new AbortController();
     catalogRequest.current = request;
-    const filters = new URLSearchParams({ city: cityOverride, query, cuisine: category, limit: "24" });
+    const filters = new URLSearchParams({
+      city: cityOverride,
+      query,
+      cuisine: category,
+      sort_by: nextSort,
+      limit: "24",
+    });
     if (fast) filters.set("max_eta_minutes", "30");
+    if (nextWithinBudget && user && !user.isEvalUser) filters.set("within_budget", "true");
     try {
-      const response = await fetch("/api/restaurants?" + filters, { headers: authHeaders, signal: request.signal });
+      const response = await fetch("/api/restaurants?" + filters, {
+        headers: session ? { Authorization: "Bearer " + session } : authHeaders, signal: request.signal,
+      });
       if (!response.ok) throw new Error("Could not load restaurants");
       const data = await response.json();
       if (!request.signal.aborted) setRestaurants(data.restaurants || []);
@@ -462,7 +547,8 @@ export default function GenieWorkspace() {
     const request = new AbortController();
     menuRequest.current = request;
     try {
-      const response = await fetch("/api/restaurants/" + encodeURIComponent(restaurant.id) + "/menu", {
+      const budgetFilter = withinBudget && user && !user.isEvalUser ? "?within_budget=true" : "";
+      const response = await fetch("/api/restaurants/" + encodeURIComponent(restaurant.id) + "/menu" + budgetFilter, {
         headers: authHeaders, signal: request.signal,
       });
       if (!response.ok) throw new Error("Could not load menu");
@@ -614,6 +700,52 @@ export default function GenieWorkspace() {
     setStatusNotice("Synced group items into your cart");
   }
 
+  function recoverExpiredChatSession(draft: string) {
+    reopenGenieAfterLogin.current = true;
+    refreshRequest.current++;
+    if (localStorage.getItem("twiggy_token") === token) localStorage.removeItem("twiggy_token");
+    document.cookie = "twiggy_token=; path=/; max-age=0; SameSite=Lax";
+    setToken("");
+    setUser(null);
+    setGenieOpen(false);
+    setPreferencesOpen(false);
+    setLocationOpen(false);
+    setLocationFeedback(null);
+    setPendingCoords(null);
+    setCartOpen(false);
+    setCart(null);
+    setCartEta(null);
+    setPricing({ subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 });
+    setPreview(null);
+    setHighValueChecked(false);
+    setSelectedRestaurant(null);
+    setMenuDishes([]);
+    setBlockedInfo([]);
+    setRestaurants([]);
+    catalogRequest.current?.abort();
+    catalogRequest.current = null;
+    menuRequest.current?.abort();
+    menuRequest.current = null;
+    setCatalogLoading(false);
+    setCatalogError(false);
+    setSearchQuery("");
+    setCuisine("");
+    setQuickDelivery(false);
+    setSortBy("rating");
+    setView("browse");
+    setGroupCode(null);
+    setActiveOrder(null);
+    setOrderHistory([]);
+    setStatusNotice("");
+    lastBroadcastStatusRef.current = "";
+    setMessages([WELCOME_MESSAGE]);
+    setInput((current) => current.trim() ? current : draft);
+    setAuthMode("login");
+    setAuthOpen(true);
+    setPassword("");
+    setAuthError("Your session expired. Log in or continue as a guest to reopen your Genie draft.");
+  }
+
   async function sendMessage(textToSend?: string) {
     const content = (textToSend ?? input).trim();
     if (!content || streaming) return;
@@ -622,7 +754,7 @@ export default function GenieWorkspace() {
     const assistantId = `a_${Date.now() + 1}`;
     const historyForApi = [...messages, userMsg]
       .filter((m) => m.role === "user" || m.role === "assistant")
-      .filter((m) => m.content.trim())
+      .filter((m) => !m.failed && m.content.trim())
       .slice(-15)
       .map((m) => ({ role: m.role as "user" | "assistant", content: m.content.slice(0, 4000) }));
     const previousChatMessage = messages.filter((m) => m.role !== "system_event").at(-1);
@@ -643,31 +775,23 @@ export default function GenieWorkspace() {
         body: JSON.stringify({ messages: historyForApi, checkout_id: checkoutId }),
       });
 
-      if (!res.ok) {
-        const errData = (await res.json().catch(() => null)) as { error?: string } | null;
-        if (res.status === 401) {
-          localStorage.removeItem("twiggy_token");
-          setToken("");
-          setUser(null);
-          setGenieOpen(false);
-          const msg = errData?.error || "Your session expired. Please sign in again.";
-          setAuthError(msg);
-          throw new Error(msg);
-        }
-        throw new Error(
-          errData?.error ||
-            (res.status === 504
-              ? "Genie took too long to respond. Please try again."
-              : `Unable to reach Genie agent (HTTP ${res.status}).`),
-        );
+      if (res.status === 401) {
+        recoverExpiredChatSession(content);
+        return;
       }
-      if (!res.body) {
-        throw new Error("Genie returned an empty response stream. Please try again.");
+      if (!res.ok || !res.body) {
+        const message = res.status === 400
+          ? "Genie couldn’t read that request. Edit your draft and try again."
+          : res.status === 429
+            ? "Genie is busy. Wait a moment, then try again."
+            : "Genie is temporarily unavailable. Your draft is ready to retry.";
+        throw new Error(message);
       }
 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
+      let replied = false;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -702,6 +826,7 @@ export default function GenieWorkspace() {
             setActiveOrder(ev.order);
             refreshAll();
           } else if (ev.type === "done") {
+            replied = true;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -724,22 +849,20 @@ export default function GenieWorkspace() {
             }
             refreshAll();
           } else if (ev.type === "error") {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId ? { ...m, content: `Error: ${ev.error}` } : m,
-              ),
-            );
+            throw new Error(ev.error || "Genie couldn’t complete the request. Check your cart before trying again.");
           }
         }
       }
+      if (!replied) throw new Error("Genie’s response was interrupted. Check your cart before trying again.");
     } catch (err) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? { ...m, content: err instanceof Error ? err.message : "Agent request failed" }
-            : m,
-        ),
-      );
+      setInput((current) => current.trim() ? current : content);
+      const message = err instanceof Error && !(err instanceof TypeError)
+        ? err.message : "The connection to Genie was interrupted. Check your cart before trying again.";
+      setMessages((prev) => prev.map((m) => {
+        if (m.id === userMsg.id) return { ...m, failed: true };
+        if (m.id === assistantId) return { ...m, content: message, failed: true };
+        return m;
+      }));
     } finally {
       setStreaming(false);
     }
@@ -786,17 +909,15 @@ export default function GenieWorkspace() {
   }
 
 
-  if (loadingSession) return <main className="page-state"><Brand /><p>Getting your table ready…</p></main>;
-
-  const profileFields = () => (
+  const profileFields = (initialSetup = false) => (
     <div className="form-fields">
       <div className="form-pair">
         <label>Delivery city
           <select value={city} onChange={(event) => { setCity(event.target.value); setStreet(""); setPendingCoords(null); setLocationFeedback(null); }}>
-            {CITIES.map((value) => <option key={value}>{value}</option>)}
+            {DELIVERY_CITIES.map((value) => <option key={value}>{value}</option>)}
           </select>
         </label>
-        <label>Diet
+        <label>{initialSetup ? "Dietary preference" : "Diet"}
           <select value={diet} onChange={(event) => setDiet(event.target.value as DietType)}>
             {DIETS.map((value) => <option key={value} value={value}>{dietLabel(value)}</option>)}
           </select>
@@ -809,12 +930,13 @@ export default function GenieWorkspace() {
             <LocateFixed size={14} /> {locating ? "Locating…" : "Locate me"}
           </button>
         </div>
-        <input id="profile-street-input" placeholder="Street and neighbourhood" autoComplete="street-address" maxLength={200}
+        <input id="profile-street-input" placeholder="Flat or house number, street, neighbourhood" autoComplete="street-address" maxLength={200}
+          required={initialSetup} pattern={initialSetup ? ".*\\S.*" : undefined}
           value={street} onChange={(event) => { setStreet(event.target.value); setPendingCoords(null); }} />
         {locationFeedback && <p className={`feedback ${locationFeedback.kind === "error" ? "is-error" : locationFeedback.kind === "success" ? "recovery-success" : ""}`} role="status">{locationFeedback.text}</p>}
       </div>
       <label>Usual budget (₹)
-        <input type="number" min={1} step={1} value={budget || ""} onChange={(event) => setBudget(Number(event.target.value))} placeholder="Default budget ₹" />
+        <input type="number" min={1} step={1} required={initialSetup} value={budget || ""} onChange={(event) => setBudget(Number(event.target.value))} placeholder="Default budget ₹" />
       </label>
       <fieldset className="allergen-field">
         <legend>Allergens to avoid</legend>
@@ -829,19 +951,13 @@ export default function GenieWorkspace() {
   );
 
   if (!user) return (
-    <main className="auth-shell">
-      <header className="auth-header"><Brand /></header>
-      <div className="auth-layout">
-        <section className="auth-story">
-          <FoodImage src="/food/hero.webp" priority sizes="(max-width: 760px) 100vw, 55vw" />
-          <div className="auth-story-content">
-            <div className="hero-location"><MapPin size={15} /> Food delivery in six Indian cities</div>
-            <h1>What are you<br />craving?</h1>
-            <p>Find something delicious nearby, or tell Genie what you’re in the mood for.</p>
-          </div>
-        </section>
-        <section className="auth-card">
-          <div className="auth-heading"><h2>{authMode === "login" ? "Welcome back" : "Create an account"}</h2>
+    <>
+      <LandingPage city={city} onCity={setCity} pending={authPending} error={authOpen ? "" : authError}
+        onExplore={browseAsGuest} onGenie={() => browseAsGuest("", "", true)} onAuth={openAuth} />
+      {authOpen && !recoveryOpen && <ShopDialog className="landing-auth-dialog"
+        title={authMode === "login" ? "Welcome back" : "Create an account"} close={() => setAuthOpen(false)}>
+        <section className="landing-auth">
+          <div className="auth-heading landing-auth-heading">
             <p>{authMode === "login" ? "Log in to order from your favourite places." : "Create your account to start ordering."}</p>
           </div>
           <div className="auth-switch" data-mode={authMode}>
@@ -863,9 +979,9 @@ export default function GenieWorkspace() {
             <button className="button primary wide" type="submit" disabled={authPending}>{authMode === "signup" ? "Create account" : "Log in"}<ArrowRight size={17} /></button>
           </form>
           <div className="auth-divider"><span>or</span></div>
-          <button className="button secondary wide" type="button" disabled={authPending} onClick={quickStartDemo}>Continue as guest <ArrowRight size={16} /></button>
+          <button className="button secondary wide" type="button" disabled={authPending} onClick={() => browseAsGuest()}>Continue as guest <ArrowRight size={16} /></button>
         </section>
-      </div>
+      </ShopDialog>}
       {recoveryOpen && <ShopDialog title="Reset your password" close={() => setRecoveryOpen(false)}>
         {recoveryFeedback?.success ? <p role="status" className="feedback recovery-success">{recoveryFeedback.message}</p> :
           <form className="form-fields" onSubmit={sendRecoveryEmail}>
@@ -875,31 +991,14 @@ export default function GenieWorkspace() {
             <button type="submit" className="button primary wide" disabled={recoveryPending}>{recoveryPending ? "Sending…" : "Send reset link"}</button>
           </form>}
       </ShopDialog>}
-    </main>
-  );
-
-  if (user.needsPreferenceSetup) return (
-    <main className="setup-page">
-      <Brand />
-      <section className="setup-card">
-        <span className="view-icon"><MapPin size={24} /></span>
-        <header className="auth-heading"><h1>Set up your delivery preferences</h1>
-          <p>Tell us where to deliver and what food suits you. You can edit this any time.</p></header>
-        <form className="form-fields" onSubmit={(event) => {
-          event.preventDefault();
-          if (!setupPending) void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined, lat: pendingCoords?.lat, lng: pendingCoords?.lng, completeSetup: true });
-        }}>
-          {profileFields()}
-          {statusNotice && <p className="feedback is-error" role="alert">{statusNotice}</p>}
-          <button className="button primary wide" type="submit" disabled={setupPending}>{setupPending ? "Saving…" : "Save and explore"}<ArrowRight size={17} /></button>
-        </form>
-      </section>
-    </main>
+    </>
   );
 
   const cartCount = cart?.items.reduce((sum, item) => sum + item.quantity, 0) ?? 0;
-  const hasFilters = Boolean(searchQuery || cuisine || quickDelivery);
-  const shippingLabel = user.address.street;
+  const hasFilters = Boolean(searchQuery || cuisine || quickDelivery || sortBy !== "rating");
+  const budgetActive = withinBudget && !user.isEvalUser;
+  const toggleBudget = () => void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { withinBudget: !withinBudget });
+  const shippingLabel = user.needsPreferenceSetup ? "Add your delivery address" : user.address.street;
   const menuCover = selectedRestaurant ? restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine) : null;
   const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
   const statusNames: Record<OrderRecord["status"], string> = {
@@ -913,7 +1012,7 @@ export default function GenieWorkspace() {
     setSelectedRestaurant(null);
     setGenieOpen(false);
     navigate("browse");
-    if (hasFilters) void searchCatalog("", "", false);
+    if (hasFilters) void searchCatalog("", "", false, user.city, undefined, { sort: "rating" });
   };
   const startChat = (text?: string) => {
     setGenieOpen(true);
@@ -940,7 +1039,7 @@ export default function GenieWorkspace() {
         </div>
       </header>
 
-      {statusNotice && <div className="notice-bar" role="status"><span>{statusNotice}</span><button type="button" className="icon-button" aria-label="Dismiss notice" onClick={() => setStatusNotice("")}><X size={16} /></button></div>}
+      {statusNotice && !user.needsPreferenceSetup && <div className="notice-bar" role="status"><span>{statusNotice}</span><button type="button" className="icon-button" aria-label="Dismiss notice" onClick={() => setStatusNotice("")}><X size={16} /></button></div>}
 
       {view === "browse" && <main className="content-wrap browse-page">
         {!selectedRestaurant ? <>
@@ -959,35 +1058,111 @@ export default function GenieWorkspace() {
             </div>
           </section>
 
-          <section className="cuisine-section" aria-labelledby="cuisine-heading">
-            <div className="section-heading"><h2 id="cuisine-heading">Explore by cuisine</h2></div>
-            <div className="cuisine-strip">
-              {FOOD_CATEGORIES.map((category) => <button key={category.slug} type="button" className="cuisine-tile" aria-pressed={cuisine === category.title}
-                onClick={() => { void searchCatalog(searchQuery, cuisine === category.title ? "" : category.title); }}>
-                <span className="cuisine-photo"><FoodImage src={"/food/" + category.slug + ".webp"} sizes="130px" /></span><span>{category.title}</span>
-              </button>)}
-            </div>
-          </section>
+          <FoodPicker query={cuisine ? "" : searchQuery} onPick={(title) => {
+            const clearing = !cuisine && searchQuery.toLowerCase() === title.toLowerCase();
+            void searchCatalog(clearing ? "" : title, "");
+            if (!clearing) {
+              const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+              document.getElementById("restaurants-heading")?.scrollIntoView({ block: "start", behavior: reduceMotion ? "instant" : "smooth" });
+            }
+          }} />
 
           <section className="restaurant-section" aria-labelledby="restaurants-heading">
             <div className="section-heading restaurant-heading">
               <div><h2 id="restaurants-heading">{searchQuery ? "Results for “" + searchQuery + "”" : cuisine || "Restaurants near you"}</h2>
               <p>{catalogLoading ? "Finding restaurants…" : restaurants.length + " " + (restaurants.length === 1 ? "restaurant" : "restaurants") + " · " + user.city}</p></div>
               <div className="filter-row">
+                <div className="sort-menu-wrap" ref={sortMenuRef}>
+                  <button
+                    type="button"
+                    className="filter-chip sort-trigger"
+                    aria-haspopup="menu"
+                    aria-expanded={sortMenuOpen}
+                    aria-pressed={sortBy !== "rating" || sortMenuOpen}
+                    onClick={() => {
+                      setDraftSort(sortBy);
+                      setSortMenuOpen((open) => !open);
+                    }}
+                  >
+                    <ArrowUpDown size={14} />
+                    <span>{sortBy === "rating" ? "Sort" : `Sort: ${SORT_OPTIONS.find((option) => option.id === sortBy)?.label}`}</span>
+                    <ChevronDown size={14} />
+                  </button>
+                  {sortMenuOpen && (
+                    <div className="sort-popover" role="dialog" aria-label="Sort options">
+                      <div className="sort-popover-head">Sort by</div>
+                      <div className="sort-options" role="radiogroup" aria-label="Sort restaurants by">
+                        {SORT_OPTIONS.map((option) => (
+                          <button
+                            key={option.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={draftSort === option.id}
+                            className="sort-option-row"
+                            onClick={() => setDraftSort(option.id)}
+                          >
+                            <span className="sort-radio" aria-hidden="true" />
+                            <span>{option.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="sort-popover-actions">
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => {
+                            setDraftSort("rating");
+                            setSortMenuOpen(false);
+                            if (sortBy !== "rating") {
+                              void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { sort: "rating" });
+                            }
+                          }}
+                        >
+                          Reset
+                        </button>
+                        <button
+                          type="button"
+                          className="button primary sort-apply-btn"
+                          onClick={() => {
+                            setSortMenuOpen(false);
+                            void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { sort: draftSort });
+                          }}
+                        >
+                          Apply Filter
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <button type="button" className="filter-chip" aria-pressed={quickDelivery} onClick={() => { void searchCatalog(searchQuery, cuisine, !quickDelivery); }}><Clock size={15} /> Under 30 min</button>
                 <button type="button" className="filter-chip" onClick={() => setPreferencesOpen(true)}><SlidersHorizontal size={15} /> {dietLabel(user.diet)}</button>
-                {hasFilters && <button type="button" className="text-button" onClick={() => { void searchCatalog("", "", false); }}>Clear filters</button>}
+                {!user.isEvalUser && <button type="button" className="filter-chip" aria-pressed={budgetActive} title="Includes delivery and tax for one dish" onClick={toggleBudget}>
+                  Within {orderMoney(user.budget)}
+                </button>}
+                {hasFilters && <button type="button" className="text-button" onClick={() => { void searchCatalog("", "", false, user.city, undefined, { sort: "rating" }); }}>Clear filters</button>}
               </div>
             </div>
             {catalogError ? <div className="empty-card"><AlertTriangle /><h3>We couldn’t load restaurants</h3><button type="button" className="button secondary" onClick={() => { void searchCatalog(searchQuery); }}>Try again</button></div> :
-              !restaurants.length && !catalogLoading ? <div className="empty-card"><Search /><h3>No restaurants found</h3><p>Try a different dish, cuisine, or delivery filter.</p><button type="button" className="button secondary" onClick={() => { void searchCatalog("", "", false); }}>Clear filters</button></div> :
+              !restaurants.length && !catalogLoading ? <div className="empty-card"><Search /><h3>No restaurants found</h3>
+                <p>{budgetActive ? "No matching dishes fit your budget including delivery and tax." : "Try a different dish, cuisine, or delivery filter."}</p>
+                {budgetActive
+                  ? <button type="button" className="button secondary" onClick={toggleBudget}>Browse above budget</button>
+                  : <button type="button" className="button secondary" onClick={() => { void searchCatalog("", "", false, user.city, undefined, { sort: "rating" }); }}>Clear filters</button>}
+              </div> :
               <div className="restaurant-grid" aria-busy={catalogLoading}>
                 {restaurants.map((restaurant) => {
                   const cover = restaurantCover(restaurant.id, restaurant.cuisine);
+                  const etaLabel = restaurant.is_open
+                    ? restaurant.distance_km !== undefined && restaurant.eta_minutes
+                      ? `${restaurant.distance_km.toFixed(1)} km · ${restaurant.eta_minutes} min`
+                      : restaurant.eta_minutes
+                        ? `${restaurant.eta_minutes} min`
+                        : "Open"
+                    : "Closed";
                   return <button key={restaurant.id} type="button" className="restaurant-card" onClick={() => void openMenu(restaurant)} aria-label={restaurant.name + " (" + restaurant.id + ")"}>
-                  <div className="restaurant-image"><FoodImage src={cover.src} alt={cover.dish} />
-                    {cover.dish && <span className="cover-dish" title={cover.dish}>{cover.dish}</span>}
-                    <span className="image-label">{restaurant.is_open ? restaurant.eta_minutes ? restaurant.eta_minutes + " min" : "Open" : "Closed"}</span>
+                  <div className="restaurant-image"><FoodImage src={cover.src} />
+                    {cover.dish && restaurant.matching_dishes?.some((dish) => dish.name === cover.dish) && <span className="cover-dish" title={cover.dish}>{cover.dish}</span>}
+                    <span className="image-label">{etaLabel}</span>
                   </div>
                   <div className="restaurant-meta"><div><h3>{restaurant.name}</h3><p>{restaurant.cuisine}</p></div>
                     <span className="rating"><Star size={13} fill="currentColor" /> {restaurant.rating.toFixed(1)}</span>
@@ -999,14 +1174,17 @@ export default function GenieWorkspace() {
         </> : <>
           <button className="text-button back-link" type="button" onClick={() => setSelectedRestaurant(null)}><ArrowLeft size={17} /> Back to restaurants</button>
           <section className="menu-banner">
-            {menuCover && <FoodImage src={menuCover.src} alt={menuCover.dish} priority sizes="100vw" />}
+            {menuCover && <FoodImage src={menuCover.src} priority sizes="100vw" />}
             <div><p>{selectedRestaurant.cuisine} · {selectedRestaurant.city}</p><h1>{selectedRestaurant.name}</h1>
               <span><Star size={15} fill="currentColor" /> {selectedRestaurant.rating.toFixed(1)}</span>
               <span><Clock size={15} /> {selectedRestaurant.is_open ? (selectedRestaurant.eta_minutes ? selectedRestaurant.eta_minutes + " min" : "Open") : "Closed"}</span>
+              {selectedRestaurant.distance_km !== undefined && <span><MapPin size={15} /> {selectedRestaurant.distance_km.toFixed(1)} km away</span>}
             </div>
           </section>
           <section className="menu-section">
-            <div className="section-heading"><div><h2>Menu</h2><p><ShieldCheck size={15} /> Filtered for {dietLabel(user.diet).toLowerCase()} and your allergens</p></div></div>
+            <div className="section-heading"><div><h2>Menu</h2><p><ShieldCheck size={15} /> Filtered for {dietLabel(user.diet).toLowerCase()} and your allergens</p>
+              {budgetActive && <p>Within {orderMoney(user.budget)} per dish including delivery and tax</p>}
+            </div></div>
             {blockedInfo.length > 0 && <details className="blocked-details"><summary>{blockedInfo.length} dishes hidden by your preferences</summary><ul>{blockedInfo.map((item) => <li key={item}>{item}</li>)}</ul></details>}
             {menuLoading ? <p role="status">Loading menu…</p> : menuError ? <div className="empty-card"><p>Couldn’t load this menu.</p><button type="button" className="button secondary" onClick={() => void openMenu(selectedRestaurant)}>Try again</button></div> : menuDishes.length === 0 ? <div className="empty-card"><Utensils /><h3>No dishes match your preferences</h3></div> :
             <div className="menu-grid">{menuDishes.map((dish) => {
@@ -1026,7 +1204,7 @@ export default function GenieWorkspace() {
         </>}
       </main>}
 
-      {genieOpen && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}
+      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}
         headerAction={<button className="icon-button" type="button" aria-pressed={ttsEnabled} aria-label="Read responses aloud" onClick={() => setTtsEnabled((current) => !current)}>{ttsEnabled ? <Volume2 size={19} /> : <VolumeX size={19} />}</button>}>
           <section className="chat-card" aria-label="Chat with Genie">
             <div className="chat-body" role="log" aria-label="Conversation">
@@ -1074,6 +1252,9 @@ export default function GenieWorkspace() {
             </aside>
           </div>}
       </main>}
+
+      <SiteFooter cities={DELIVERY_CITIES} onHome={goHome} onBrowse={goHome} onGenie={() => startChat()}
+        account={{ label: "Your orders", onClick: () => navigate("orders") }} />
 
       <nav className="mobile-nav" aria-label="Mobile navigation">
         <button type="button" aria-current={view === "browse" ? "page" : undefined} onClick={goHome}><Utensils size={20} /> Explore</button>
@@ -1138,7 +1319,7 @@ export default function GenieWorkspace() {
           <div className="form-pair">
             <label>Delivery city
               <select value={city} onChange={(event) => { setCity(event.target.value); setStreet(""); setPendingCoords(null); setAreaFilter(""); setLocationFeedback(null); }}>
-                {CITIES.map((value) => <option key={value}>{value}</option>)}
+                {DELIVERY_CITIES.map((value) => <option key={value}>{value}</option>)}
               </select>
             </label>
             <label>Filter areas
@@ -1201,7 +1382,22 @@ export default function GenieWorkspace() {
           <button type="button" className="button secondary" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button>
         </div>
       </ShopDialog>}
+      {user.needsPreferenceSetup && <ShopDialog className="preferences-setup-dialog" title="Set up delivery preferences">
+        <p className="preferences-setup-intro">Add your address and tell us what you can eat. You can change these anytime in your account.</p>
+        <form className="form-fields" onSubmit={(event) => {
+          event.preventDefault();
+          if (setupPending || locating) return;
+          void saveProfileSettings({
+            city, diet, allergens, budget, street: street.trim(), lat: pendingCoords?.lat, lng: pendingCoords?.lng, completeSetup: true,
+          });
+        }}>
+          <fieldset className="preferences-setup-fields" disabled={setupPending}>{profileFields(true)}</fieldset>
+          {statusNotice && <p className="feedback is-error" role="alert">{statusNotice}</p>}
+          <button className="button primary wide" type="submit" disabled={setupPending || locating}>
+            {setupPending ? "Saving…" : "Save and explore"}<ArrowRight size={17} />
+          </button>
+        </form>
+      </ShopDialog>}
     </div>
   );
 }
-
