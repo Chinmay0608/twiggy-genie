@@ -1,4 +1,4 @@
-import type { DietType, Dish, Restaurant, SanitizedRestaurant } from "./types";
+import type { DietType, Dish, Restaurant, SanitizedRestaurant, UserProfile } from "./types";
 
 export const HIGH_VALUE_THRESHOLD_INR = 2000;
 
@@ -57,6 +57,14 @@ export function normalizeDiet(raw?: string | null): DietType {
   if (value === "eggetarian" || value === "egg") return "eggetarian";
   if (value === "nonveg" || value === "non-veg" || value === "non_veg") return "nonveg";
   return "veg";
+}
+
+export function restaurantMatchesPreferences(
+  restaurant: Pick<Restaurant, "cuisine">,
+  profile: Pick<UserProfile, "diet" | "allergens">,
+) {
+  return restaurant.cuisine.trim().toLowerCase() !== "seafood" ||
+    (normalizeDiet(profile.diet) === "nonveg" && !normalizeAllergenList(profile.allergens).includes("shellfish"));
 }
 
 export interface SafetyVerdict {

@@ -304,7 +304,7 @@ describe("Required HTTP & MCP endpoint contract", () => {
     }
   });
 
-  it("hides Seafood restaurants, Seafood meal banners, and non-veg/egg covers for vegetarian/Jain users across all cities", async () => {
+  it("filters Seafood restaurants, covers and Genie meal context for vegetarian users across all cities", async () => {
     const tokenRes = await evalTokenPost(
       new Request("http://localhost:3000/api/eval/token", {
         method: "POST",
@@ -332,19 +332,22 @@ describe("Required HTTP & MCP endpoint contract", () => {
         for (const dish of restaurant.matching_dishes) {
           expect(dish.veg_type).toBe("veg");
         }
-        const cover = restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, "veg");
-        expect(cover.dish).not.toMatch(/fish|crab|prawn|chicken|egg|chocolate brownie/i);
+        const cover = restaurantCover(restaurant.id, restaurant.matching_dishes, "veg");
+        expect(cover?.dish ?? "").not.toMatch(/fish|crab|prawn|chicken|egg|chocolate brownie/i);
       }
     }
 
     // Direct cover fallback verification for Egg Biryani, Chicken Biryani, Chocolate Brownie, and uniqueness across Hyderabad Veg Dum Biryani
-    const vegBiryaniCover = restaurantCover("R020", "Biryani", [{ name: "Veg Dum Biryani (Regular)", veg_type: "veg" }], "veg");
-    expect(vegBiryaniCover.dish).toBe("Veg Dum Biryani");
-    expect(vegBiryaniCover.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
+    const vegBiryaniCover = restaurantCover("R020", [{ name: "Veg Dum Biryani (Regular)" }], "veg");
+    expect(vegBiryaniCover?.dish).toBe("Veg Dum Biryani");
+    expect(vegBiryaniCover?.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
 
-    const vegDessertCover = restaurantCover("R055", "Desserts", [{ name: "Fruit Custard (Large)", veg_type: "veg" }], "veg");
-    expect(vegDessertCover.dish).toBe("Fruit Custard");
-    expect(vegDessertCover.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
+    const vegDessertCover = restaurantCover("R055", [{ name: "Fruit Custard (Large)" }], "veg");
+    expect(vegDessertCover?.dish).toBe("Fruit Custard");
+    expect(vegDessertCover?.src).toMatch(/^\/food\/restaurants\/R\d+\.webp$/);
+    expect(restaurantCover("R015", [{ name: "Veg Thali" }], "veg")?.dish).toBe("Veg Thali");
+    expect(restaurantCover("R015", [{ name: "Veg Thali" }], "veg", ["dairy"])).toBeUndefined();
+    expect(restaurantCover("R015", [{ name: "Fish Fry (Combo)" }], "nonveg")?.dish).toBe("Fish Fry");
 
     const hydBiryaniCovers = assignRestaurantCovers(
       [

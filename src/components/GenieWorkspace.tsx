@@ -3,14 +3,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
-  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils,
-  Volume2, VolumeX, X,
+  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Minus, Navigation, Plus, ReceiptText, Search, Send,
+  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils, X,
 } from "lucide-react";
 import { CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
+import { restaurantMatchesPreferences } from "@/lib/guardrails";
+import type { InitialSessionData } from "@/lib/initial-session";
+import { MENU_SORT_OPTIONS, sortMenuDishes, spiceLabel, type MenuSortOption } from "@/lib/menu-sort";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
 import { assignRestaurantCovers, baseDishName, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 import FoodPicker from "./FoodPicker";
+import GenieMessageContent from "./GenieMessageContent";
 import SiteFooter from "./SiteFooter";
 import { DELIVERY_CITIES, LandingPage } from "./LandingPage";
 
@@ -50,6 +53,110 @@ const SORT_OPTIONS: ReadonlyArray<{ id: SortOption; label: string }> = [
   { id: "rating", label: "Top Rated" },
   { id: "distance", label: "Nearest" },
 ];
+
+/**
+ * Shared Zomato-style radio sort dropdown with draft selection and Apply/Reset actions.
+ */
+function SortDropdown<T extends string>({
+  value,
+  defaultValue,
+  options,
+  ariaLabel,
+  onApply,
+}: {
+  value: T;
+  defaultValue: T;
+  options: ReadonlyArray<{ id: T; label: string }>;
+  ariaLabel: string;
+  onApply: (next: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<T>(value);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (event: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  const activeLabel = options.find((option) => option.id === value)?.label;
+
+  return (
+    <div className="sort-menu-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="filter-chip sort-trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-pressed={value !== defaultValue || open}
+        onClick={() => {
+          setDraft(value);
+          setOpen((current) => !current);
+        }}
+      >
+        <ArrowUpDown size={14} />
+        <span>{value === defaultValue || !activeLabel ? "Sort" : `Sort: ${activeLabel}`}</span>
+        <ChevronDown size={14} />
+      </button>
+      {open && (
+        <div className="sort-popover" role="dialog" aria-label={ariaLabel}>
+          <div className="sort-popover-head">Sort by</div>
+          <div className="sort-options" role="radiogroup" aria-label={ariaLabel}>
+            {options.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={draft === option.id}
+                className="sort-option-row"
+                onClick={() => setDraft(option.id)}
+              >
+                <span className="sort-radio" aria-hidden="true" />
+                <span>{option.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="sort-popover-actions">
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => {
+                setDraft(defaultValue);
+                setOpen(false);
+                if (value !== defaultValue) onApply(defaultValue);
+              }}
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              className="button primary sort-apply-btn"
+              onClick={() => {
+                setOpen(false);
+                onApply(draft);
+              }}
+            >
+              Apply Filter
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 interface UiMessage {
   id: string;
@@ -91,9 +198,24 @@ const SAMPLE_PROMPTS = [
   "Suggest my usual or today's top pick",
 ];
 
-export default function GenieWorkspace() {
-  const [user, setUser] = useState<UserProfile | null>(null);
+interface GenieWorkspaceProps {
+  initialSession?: InitialSessionData | null;
+  initialView?: "browse" | "orders";
+}
+
+function initialStreetForUser(session?: InitialSessionData | null): string {
+  if (!session) return "";
+  const address = session.user.address.street;
+  if (session.user.needsPreferenceSetup && address === defaultCoordsForCity(session.user.city).defaultStreet) {
+    return "";
+  }
+  return address;
+}
+
+export default function GenieWorkspace({ initialSession = null, initialView = "browse" }: GenieWorkspaceProps) {
+  const [user, setUser] = useState<UserProfile | null>(initialSession?.user ?? null);
   const [token, setToken] = useState<string>("");
+  const [restoringSession, setRestoringSession] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const refreshRequest = useRef(0);
 
@@ -102,15 +224,15 @@ export default function GenieWorkspace() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
-  const [city, setCity] = useState("Bengaluru");
-  const [street, setStreet] = useState("");
-  const [diet, setDiet] = useState<DietType>("veg");
-  const [allergens, setAllergens] = useState<string[]>(["peanut"]);
-  const [budget, setBudget] = useState(500);
+  const [city, setCity] = useState(initialSession?.user.city ?? "Bengaluru");
+  const [street, setStreet] = useState(() => initialStreetForUser(initialSession));
+  const [diet, setDiet] = useState<DietType>(initialSession?.user.diet ?? "veg");
+  const [allergens, setAllergens] = useState<string[]>(initialSession?.user.allergens ?? ["peanut"]);
+  const [budget, setBudget] = useState(initialSession?.user.budget ?? 500);
   const [authError, setAuthError] = useState("");
   const [authPending, setAuthPending] = useState(false);
   const [setupPending, setSetupPending] = useState(false);
-  const [view, setView] = useState<"browse" | "orders">("browse");
+  const [view, setView] = useState<"browse" | "orders">(initialView);
   const [cartOpen, setCartOpen] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -125,52 +247,49 @@ export default function GenieWorkspace() {
   const [areaFilter, setAreaFilter] = useState("");
 
   // Catalog & cart & orders
-  const [restaurants, setRestaurants] = useState<UiRestaurant[]>([]);
-  const [availableDishes, setAvailableDishes] = useState<string[] | null>(null);
-  const [mealContext, setMealContext] = useState<{
-    slot: string;
-    headline: string;
-    cuisines: string[];
-    weatherNote: string;
-  } | null>(null);
+  const [restaurants, setRestaurants] = useState<UiRestaurant[]>(initialSession?.restaurants ?? []);
+  const [availableDishes, setAvailableDishes] = useState<string[] | null>(
+    initialSession ? initialSession.availableDishes : null,
+  );
   const [selectedRestaurant, setSelectedRestaurant] = useState<UiRestaurant | null>(null);
   const [menuDishes, setMenuDishes] = useState<UiDish[]>([]);
-  const [blockedInfo, setBlockedInfo] = useState<string[]>([]);
+  const [blockedDishCount, setBlockedDishCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [cuisine, setCuisine] = useState("");
   const [quickDelivery, setQuickDelivery] = useState(false);
   const [withinBudget, setWithinBudget] = useState(true);
   const [sortBy, setSortBy] = useState<SortOption>("rating");
-  const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [draftSort, setDraftSort] = useState<SortOption>("rating");
-  const sortMenuRef = useRef<HTMLDivElement | null>(null);
+  const [menuSort, setMenuSort] = useState<MenuSortOption>("recommended");
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState(false);
   const [menuLoading, setMenuLoading] = useState(false);
   const [menuError, setMenuError] = useState(false);
   const catalogRequest = useRef<AbortController | null>(null);
   const menuRequest = useRef<AbortController | null>(null);
-  const [cart, setCart] = useState<Cart | null>(null);
-  const [pricing, setPricing] = useState({ subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 });
-  const [cartEta, setCartEta] = useState<number | null>(null);
+  const [cart, setCart] = useState<Cart | null>(initialSession?.cart ?? null);
+  const [pricing, setPricing] = useState(initialSession?.pricing ?? { subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 });
+  const [cartEta, setCartEta] = useState<number | null>(initialSession?.cartEta ?? null);
   const [preview, setPreview] = useState<OrderPreviewState | null>(null);
   const [highValueChecked, setHighValueChecked] = useState(false);
-  const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(null);
-  const [orderHistory, setOrderHistory] = useState<OrderRecord[]>([]);
+  const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(initialSession?.orders[0] ?? null);
+  const [orderHistory, setOrderHistory] = useState<OrderRecord[]>(initialSession?.orders ?? []);
   const [groupCode, setGroupCode] = useState<string | null>(null);
 
-  // Chat & voice
+  // Chat & notifications
   const [messages, setMessages] = useState<UiMessage[]>([WELCOME_MESSAGE]);
   const reopenGenieAfterLogin = useRef(false);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [ttsEnabled, setTtsEnabled] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const lastBroadcastStatusRef = useRef<string>("");
+
+  const sortedMenuDishes = useMemo(
+    () => sortMenuDishes(menuDishes, menuSort),
+    [menuDishes, menuSort],
+  );
 
   const authHeaders = useMemo(
     () => (token ? { Authorization: `Bearer ${token}` } : ({} as Record<string, string>)),
@@ -184,7 +303,7 @@ export default function GenieWorkspace() {
 
   async function refreshAll(overrideToken?: string, restoreSession = false) {
     const request = ++refreshRequest.current;
-    const signal = AbortSignal.timeout(8000);
+    const signal = AbortSignal.timeout(20000);
     let headers: Record<string, string> = overrideToken
       ? { Authorization: `Bearer ${overrideToken}` }
       : authHeaders;
@@ -222,7 +341,6 @@ export default function GenieWorkspace() {
       setCatalogError(!restRes?.ok);
     }
     setUser(profJson.user);
-    setMealContext(profJson.meal_context ?? null);
     setCity(profJson.user.city);
     const address = profJson.user.address.street;
     setStreet(profJson.user.needsPreferenceSetup && address === defaultCoordsForCity(profJson.user.city).defaultStreet ? "" : address);
@@ -248,27 +366,13 @@ export default function GenieWorkspace() {
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem("twiggy_token") || "" : "";
     if (saved) setToken(saved);
-    void refreshAll(saved || undefined, true).catch(() => {});
+    if (initialSession) return;
+    if (saved) {
+      setRestoringSession(true);
+      void refreshAll(saved, true).finally(() => setRestoringSession(false)).catch(() => {});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (!sortMenuOpen) return;
-    const onMouseDown = (event: MouseEvent) => {
-      if (sortMenuRef.current && !sortMenuRef.current.contains(event.target as Node)) {
-        setSortMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setSortMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [sortMenuOpen]);
 
   // G3: Live order tracking via SSE pushed straight into chat and right tracker
   const activeOrderId = activeOrder?.order_id;
@@ -385,7 +489,7 @@ export default function GenieWorkspace() {
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("Sign out failed");
       localStorage.removeItem("twiggy_token");
-      window.location.reload();
+      window.location.assign("/");
     } catch {
       setStatusNotice("Could not sign out. Try again.");
     }
@@ -409,10 +513,14 @@ export default function GenieWorkspace() {
       setPreview(null);
       setHighValueChecked(false);
       setPendingCoords(null);
+      catalogRequest.current?.abort();
+      setRestaurants([]);
       await refreshAll();
       if (!patch.completeSetup) {
         const nextQuery = patch.city !== user?.city ? "" : searchQuery;
-        if (selectedRestaurant && selectedRestaurant.city === patch.city) await openMenu(selectedRestaurant);
+        if (selectedRestaurant && selectedRestaurant.city === patch.city && restaurantMatchesPreferences(selectedRestaurant, patch)) {
+          await openMenu(selectedRestaurant);
+        }
         else setSelectedRestaurant(null);
         await searchCatalog(nextQuery, cuisine, quickDelivery, patch.city);
         setStatusNotice(notice || "Preferences saved.");
@@ -556,7 +664,8 @@ export default function GenieWorkspace() {
   async function openMenu(restaurant: UiRestaurant) {
     setSelectedRestaurant(restaurant);
     setMenuDishes([]);
-    setBlockedInfo([]);
+    setBlockedDishCount(0);
+    setMenuSort("recommended");
     setMenuLoading(true);
     setMenuError(false);
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -572,7 +681,7 @@ export default function GenieWorkspace() {
       const data = await response.json();
       if (request.signal.aborted) return;
       setMenuDishes(data.safe_dishes || []);
-      setBlockedInfo((data.blocked_matches || []).map((entry: { dish_name: string; code: string }) => entry.dish_name + " · " + entry.code.toLowerCase().replaceAll("_", " ")));
+      setBlockedDishCount(data.blocked_matches_count ?? 0);
     } catch {
       if (!request.signal.aborted) setMenuError(true);
     } finally {
@@ -737,10 +846,9 @@ export default function GenieWorkspace() {
     setHighValueChecked(false);
     setSelectedRestaurant(null);
     setMenuDishes([]);
-    setBlockedInfo([]);
+    setBlockedDishCount(0);
     setRestaurants([]);
     setAvailableDishes(null);
-    setMealContext(null);
     catalogRequest.current?.abort();
     catalogRequest.current = null;
     menuRequest.current?.abort();
@@ -861,11 +969,6 @@ export default function GenieWorkspace() {
                   : m,
               ),
             );
-            if (ttsEnabled && typeof window !== "undefined" && "speechSynthesis" in window) {
-              const utter = new SpeechSynthesisUtterance(ev.reply);
-              utter.lang = "en-IN";
-              window.speechSynthesis.speak(utter);
-            }
             refreshAll();
           } else if (ev.type === "error") {
             throw new Error(ev.error || "Genie couldn’t complete the request. Check your cart before trying again.");
@@ -886,47 +989,6 @@ export default function GenieWorkspace() {
       setStreaming(false);
     }
   }
-
-  function startVoiceInput() {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onerror: () => void;
-        onend: () => void;
-        start: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        interimResults: boolean;
-        onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
-        onerror: () => void;
-        onend: () => void;
-        start: () => void;
-      };
-    };
-    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SR) {
-      setStatusNotice("Voice input requires Chrome/Edge Web Speech API");
-      return;
-    }
-    const rec = new SR();
-    rec.lang = "en-IN";
-    rec.interimResults = false;
-    setListening(true);
-    rec.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (transcript) {
-        setInput(transcript);
-        sendMessage(transcript);
-      }
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    rec.start();
-  }
-
 
   const profileFields = (initialSetup = false) => (
     <div className="form-fields">
@@ -967,6 +1029,13 @@ export default function GenieWorkspace() {
         </div>
       </fieldset>
     </div>
+  );
+
+  if (!user && restoringSession) return (
+    <main className="page-state">
+      <Brand />
+      <p>Restoring your session…</p>
+    </main>
   );
 
   if (!user) return (
@@ -1020,15 +1089,20 @@ export default function GenieWorkspace() {
   const shippingLabel = user.needsPreferenceSetup ? "Add your delivery address" : user.address.street;
   const coverMap = assignRestaurantCovers(restaurants, user.diet, user.allergens);
   const menuCover = selectedRestaurant
-    ? coverMap.get(selectedRestaurant.id) ??
-      restaurantCover(selectedRestaurant.id, selectedRestaurant.cuisine, selectedRestaurant.matching_dishes, user.diet, user.allergens)
-    : null;
+    ? restaurantCover(selectedRestaurant.id, menuDishes, user.diet, user.allergens)
+    : undefined;
   const stages = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"] as const;
   const statusNames: Record<OrderRecord["status"], string> = {
     PLACED: "Order placed", ACCEPTED: "Accepted", PREPARING: "Preparing your food", OUT_FOR_DELIVERY: "Out for delivery", DELIVERED: "Delivered", CANCELLED: "Cancelled",
   };
   const navigate = (next: typeof view) => {
     setView(next);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (next === "orders") url.searchParams.set("view", "orders");
+      else url.searchParams.delete("view");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
     window.scrollTo({ top: 0, behavior: "instant" });
   };
   const goHome = () => {
@@ -1055,7 +1129,6 @@ export default function GenieWorkspace() {
             <button type="button" onClick={() => navigate("orders")} aria-current={view === "orders" ? "page" : undefined}>Orders</button>
           </nav>
           <div className="header-actions">
-            <button className="button genie-button" type="button" onClick={() => startChat()} aria-haspopup="dialog" aria-expanded={genieOpen}><Sparkles size={17} /><span>Ask Genie</span></button>
             <button className="button cart-button" type="button" onClick={() => setCartOpen(true)} aria-label={"Cart, " + cartCount + " items"}><ShoppingBag size={18} /><span>Cart</span>{cartCount > 0 && <b>{cartCount}</b>}</button>
             <button className="profile-avatar" type="button" aria-label="Account and preferences" onClick={() => setPreferencesOpen(true)}>{user.name.trim().charAt(0).toUpperCase() || "T"}</button>
           </div>
@@ -1081,38 +1154,6 @@ export default function GenieWorkspace() {
             </div>
           </section>
 
-          {mealContext && (
-            <section className="meal-banner" aria-label="Time of day suggestions">
-              <div className="meal-banner-copy">
-                <span className="meal-slot"><Clock size={14} /> {mealContext.slot}</span>
-                <div>
-                  <b>{mealContext.headline}</b>
-                  <p>{mealContext.weatherNote}</p>
-                </div>
-              </div>
-              <div className="filter-row">
-                {mealContext.cuisines.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    className="filter-chip"
-                    aria-pressed={cuisine === item}
-                    onClick={() => {
-                      const nextCuisine = cuisine === item ? "" : item;
-                      void searchCatalog("", nextCuisine);
-                      if (nextCuisine) {
-                        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-                        document.getElementById("restaurants-heading")?.scrollIntoView({ block: "start", behavior: reduceMotion ? "instant" : "smooth" });
-                      }
-                    }}
-                  >
-                    {item}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
           <FoodPicker query={cuisine ? "" : searchQuery} availableDishes={availableDishes} onPick={(title) => {
             const clearing = !cuisine && searchQuery.toLowerCase() === title.toLowerCase();
             void searchCatalog(clearing ? "" : title, "");
@@ -1127,68 +1168,15 @@ export default function GenieWorkspace() {
               <div><h2 id="restaurants-heading">{searchQuery ? "Results for “" + searchQuery + "”" : cuisine || "Restaurants near you"}</h2>
               <p>{catalogLoading ? "Finding restaurants…" : restaurants.length + " " + (restaurants.length === 1 ? "restaurant" : "restaurants") + " · " + user.city}</p></div>
               <div className="filter-row">
-                <div className="sort-menu-wrap" ref={sortMenuRef}>
-                  <button
-                    type="button"
-                    className="filter-chip sort-trigger"
-                    aria-haspopup="menu"
-                    aria-expanded={sortMenuOpen}
-                    aria-pressed={sortBy !== "rating" || sortMenuOpen}
-                    onClick={() => {
-                      setDraftSort(sortBy);
-                      setSortMenuOpen((open) => !open);
-                    }}
-                  >
-                    <ArrowUpDown size={14} />
-                    <span>{sortBy === "rating" ? "Sort" : `Sort: ${SORT_OPTIONS.find((option) => option.id === sortBy)?.label}`}</span>
-                    <ChevronDown size={14} />
-                  </button>
-                  {sortMenuOpen && (
-                    <div className="sort-popover" role="dialog" aria-label="Sort options">
-                      <div className="sort-popover-head">Sort by</div>
-                      <div className="sort-options" role="radiogroup" aria-label="Sort restaurants by">
-                        {SORT_OPTIONS.map((option) => (
-                          <button
-                            key={option.id}
-                            type="button"
-                            role="radio"
-                            aria-checked={draftSort === option.id}
-                            className="sort-option-row"
-                            onClick={() => setDraftSort(option.id)}
-                          >
-                            <span className="sort-radio" aria-hidden="true" />
-                            <span>{option.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                      <div className="sort-popover-actions">
-                        <button
-                          type="button"
-                          className="text-button"
-                          onClick={() => {
-                            setDraftSort("rating");
-                            setSortMenuOpen(false);
-                            if (sortBy !== "rating") {
-                              void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { sort: "rating" });
-                            }
-                          }}
-                        >
-                          Reset
-                        </button>
-                        <button
-                          type="button"
-                          className="button primary sort-apply-btn"
-                          onClick={() => {
-                            setSortMenuOpen(false);
-                            void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { sort: draftSort });
-                          }}
-                        >
-                          Apply Filter
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
+                <SortDropdown
+                  value={sortBy}
+                  defaultValue="rating"
+                  options={SORT_OPTIONS}
+                  ariaLabel="Sort restaurants by"
+                  onApply={(nextSort) => {
+                    void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { sort: nextSort });
+                  }}
+                />
                 <button type="button" className="filter-chip" aria-pressed={quickDelivery} onClick={() => { void searchCatalog(searchQuery, cuisine, !quickDelivery); }}><Clock size={15} /> Under 30 min</button>
                 <button type="button" className="filter-chip" onClick={() => setPreferencesOpen(true)}><SlidersHorizontal size={15} /> {dietLabel(user.diet)}</button>
                 {!user.isEvalUser && <button type="button" className="filter-chip" aria-pressed={budgetActive} title="Includes delivery and tax for one dish" onClick={toggleBudget}>
@@ -1206,12 +1194,10 @@ export default function GenieWorkspace() {
               </div> :
               <div className="restaurant-grid" aria-busy={catalogLoading}>
                 {restaurants.map((restaurant) => {
-                  const cover =
-                    coverMap.get(restaurant.id) ??
-                    restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, user.diet, user.allergens);
-                  const coverMatchesSafeDish =
-                    !restaurant.matching_dishes ||
-                    restaurant.matching_dishes.some((dish) => baseDishName(dish.name).toLowerCase() === cover.dish.toLowerCase());
+                  const cover = coverMap.get(restaurant.id);
+                  const showCoverLabel = cover && restaurant.matching_dishes?.some(
+                    (dish) => baseDishName(dish.name).toLowerCase() === cover.dish.toLowerCase(),
+                  );
                   const etaLabel = restaurant.is_open
                     ? restaurant.distance_km !== undefined && restaurant.eta_minutes
                       ? `${restaurant.distance_km.toFixed(1)} km · ${restaurant.eta_minutes} min`
@@ -1220,8 +1206,9 @@ export default function GenieWorkspace() {
                         : "Open"
                     : "Closed";
                   return <button key={restaurant.id} type="button" className="restaurant-card" onClick={() => void openMenu(restaurant)} aria-label={restaurant.name + " (" + restaurant.id + ")"}>
-                  <div className="restaurant-image"><FoodImage src={cover.src} />
-                    {cover.dish && coverMatchesSafeDish && <span className="cover-dish" title={cover.dish}>{cover.dish}</span>}
+                  <div className="restaurant-image">
+                    {cover ? <FoodImage src={cover.src} /> : <Utensils className="restaurant-cover-placeholder" size={35} aria-hidden="true" />}
+                    {showCoverLabel && <span className="cover-dish">{cover.dish}</span>}
                     <span className="image-label">{etaLabel}</span>
                   </div>
                   <div className="restaurant-meta"><div><h3>{restaurant.name}</h3><p>{restaurant.cuisine}</p></div>
@@ -1242,17 +1229,39 @@ export default function GenieWorkspace() {
             </div>
           </section>
           <section className="menu-section">
-            <div className="section-heading"><div><h2>Menu</h2><p><ShieldCheck size={15} /> Filtered for {dietLabel(user.diet).toLowerCase()} and your allergens</p>
-              {budgetActive && <p>Within {orderMoney(user.budget)} per dish including delivery and tax</p>}
-            </div></div>
-            {blockedInfo.length > 0 && <details className="blocked-details"><summary>{blockedInfo.length} dishes hidden by your preferences</summary><ul>{blockedInfo.map((item) => <li key={item}>{item}</li>)}</ul></details>}
+            <div className="section-heading">
+              <div><h2>Menu</h2><p><ShieldCheck size={15} /> Filtered for {dietLabel(user.diet).toLowerCase()} and your allergens</p>
+                {budgetActive && <p>Within {orderMoney(user.budget)} per dish including delivery and tax</p>}
+              </div>
+              {menuDishes.length > 0 && (
+                <div className="filter-row">
+                  <SortDropdown
+                    key={selectedRestaurant.id}
+                    value={menuSort}
+                    defaultValue="recommended"
+                    options={MENU_SORT_OPTIONS}
+                    ariaLabel="Sort menu dishes by"
+                    onApply={setMenuSort}
+                  />
+                  {menuSort !== "recommended" && (
+                    <button type="button" className="text-button" onClick={() => setMenuSort("recommended")}>Reset sort</button>
+                  )}
+                </div>
+              )}
+            </div>
+            {blockedDishCount > 0 && <p className="blocked-details">{blockedDishCount} {blockedDishCount === 1 ? "dish" : "dishes"} hidden by your preferences</p>}
             {menuLoading ? <p role="status">Loading menu…</p> : menuError ? <div className="empty-card"><p>Couldn’t load this menu.</p><button type="button" className="button secondary" onClick={() => void openMenu(selectedRestaurant)}>Try again</button></div> : menuDishes.length === 0 ? <div className="empty-card"><Utensils /><h3>No dishes match your preferences</h3></div> :
-            <div className="menu-grid">{menuDishes.map((dish) => {
+            <div className="menu-grid">{sortedMenuDishes.map((dish) => {
               const quantity = cart?.items.find((item) => item.dish_id === dish.id)?.quantity ?? 0;
               return <article className="dish-card" key={dish.id}>
                 <div className="dish-content"><span className={"diet-marker " + (dish.veg_type === "veg" ? "veg" : "meat")}>{dietLabel(dish.veg_type)}</span>
                   <h3>{dish.name}</h3><p className="dish-price">{orderMoney(dish.price)}</p>
-                  <p><Clock size={14} /> {dish.eta_minutes} min {dish.spice_level >= 3 && <><Flame size={15} /> Spicy</>}</p>
+                  <p>
+                    <Clock size={14} /> {dish.eta_minutes} min
+                    <span className={"spice-badge" + (dish.spice_level >= 3 ? " is-hot" : "")}>
+                      · {dish.spice_level >= 3 && <Flame size={13} />} {spiceLabel(dish.spice_level)}
+                    </span>
+                  </p>
                 </div>
                 <div className="dish-actions">
                   {quantity > 0 ? <div className="stepper"><button type="button" aria-label={"Remove one " + dish.name} onClick={() => void manualQty(dish.id, quantity - 1)}><Minus size={15} /></button><b>{quantity}</b><button type="button" aria-label={"Add one " + dish.name} disabled={!selectedRestaurant.is_open || quantity >= 50} onClick={() => void manualQty(dish.id, quantity + 1)}><Plus size={15} /></button></div>
@@ -1264,29 +1273,41 @@ export default function GenieWorkspace() {
         </>}
       </main>}
 
-      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}
-        headerAction={<button className="icon-button" type="button" aria-pressed={ttsEnabled} aria-label="Read responses aloud" onClick={() => setTtsEnabled((current) => !current)}>{ttsEnabled ? <Volume2 size={19} /> : <VolumeX size={19} />}</button>}>
+      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}>
           <section className="chat-card" aria-label="Chat with Genie">
             <div className="chat-body" role="log" aria-label="Conversation">
-              {messages.map((message) => <div className={"chat-line " + message.role} key={message.id}>
-                {message.role === "assistant" && <span className="chat-avatar"><Sparkles size={15} /></span>}
-                <div className="chat-message">
-                  <p>{message.content || "Genie is looking…"}</p>
-                  {message.provider === "deterministic-fallback" && <small className="chat-mode">Limited mode</small>}
-                  {message.provider === "cart-info" && <small className="chat-mode">From your cart</small>}
-                  {!!message.traces?.length && <div className="tool-traces">{message.traces.map((trace) => <details key={trace.id}>
-                    <summary>{trace.ok ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />} {trace.tool.replaceAll("_", " ")} <small>{trace.duration_ms} ms</small></summary>
-                    <pre>{JSON.stringify({ args: trace.args, result: trace.result }, null, 2)}</pre>
-                  </details>)}</div>}
-                </div>
-              </div>)}
+              {(() => {
+                const lastChatMessageId = messages.filter((item) => item.role !== "system_event").at(-1)?.id;
+                return messages.map((message) => (
+                  <div className={"chat-line " + message.role} key={message.id}>
+                    {message.role === "assistant" && <span className="chat-avatar"><Sparkles size={15} /></span>}
+                    {message.role === "assistant" ? (
+                      <GenieMessageContent
+                        content={message.content}
+                        traces={message.traces}
+                        provider={message.provider}
+                        streaming={streaming}
+                        canQuickConfirm={Boolean(message.checkout_id && message.id === lastChatMessageId)}
+                        onQuickConfirm={() => void sendMessage("yes")}
+                        onOpenOrders={() => {
+                          setGenieOpen(false);
+                          navigate("orders");
+                        }}
+                      />
+                    ) : (
+                      <div className="chat-message">
+                        <p>{message.content}</p>
+                      </div>
+                    )}
+                  </div>
+                ));
+              })()}
               {!messages.some((message) => message.role === "user") && <div className="genie-prompts">
                 {SAMPLE_PROMPTS.map((prompt) => <button className="filter-chip" key={prompt} type="button" disabled={streaming} onClick={() => startChat(prompt)}>{prompt}</button>)}
               </div>}
               <div ref={chatEndRef} />
             </div>
             <form className="chat-form" onSubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-              <button className="icon-button" type="button" onClick={startVoiceInput} aria-label={listening ? "Listening" : "Voice ordering"}>{listening ? <MicOff size={19} /> : <Mic size={19} />}</button>
               <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message Genie" placeholder="Ask Genie what’s good nearby…" />
               <button type="submit" className="button primary" aria-label="Send message" disabled={streaming || !input.trim()}><Send size={18} /></button>
             </form>
@@ -1322,9 +1343,11 @@ export default function GenieWorkspace() {
         <button type="button" onClick={() => setCartOpen(true)}><ShoppingBag size={20} /> Cart{cartCount > 0 && <span className="mobile-count">{cartCount}</span>}</button>
       </nav>
 
-      <button type="button" className="genie-launcher" aria-label="Ask Genie" aria-haspopup="dialog" aria-expanded={genieOpen} onClick={() => startChat()}>
-        <Sparkles size={20} aria-hidden="true" /><span className="genie-launcher-label" aria-hidden="true">Ask Genie</span>
-      </button>
+      {!user.needsPreferenceSetup && (
+        <button type="button" className="genie-launcher" aria-label="Ask Genie" aria-haspopup="dialog" aria-expanded={genieOpen} onClick={() => startChat()}>
+          <Sparkles size={18} aria-hidden="true" /><span className="genie-launcher-label">Ask Genie</span>
+        </button>
+      )}
 
       {cartOpen && <ShopDialog className="cart-sheet" title={preview ? "Review your order" : "Your cart"} close={() => setCartOpen(false)}>
         {cartCount > 0 && cart ? <>

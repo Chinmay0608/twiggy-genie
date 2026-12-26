@@ -36,6 +36,17 @@ async function dosaFixture() {
 }
 
 describe("Genie conversation follow-ups", () => {
+  it("does not offer or add Fish Fry for a vegetarian account in Delhi", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { city: "Delhi", diet: "veg" });
+    const answer = await runGenieTurn({
+      store, user, preferredProvider: "fallback", messages: [{ role: "user", content: "Order fish fry" }],
+    });
+    expect(answer.traces.find((trace) => trace.tool === "search_restaurants")?.result).toMatchObject({ restaurants: [] });
+    expect(answer.checkout_id).toBeUndefined();
+    expect((await store.getCart(user.id)).items).toHaveLength(0);
+  });
+
   it("uses the saved diet, allergens and delivered budget for fallback recommendations and orders", async () => {
     const store = createMemoryStoreForTest();
     const { user } = await createEvalOrSignupUser(store, { diet: "jain", allergens: ["dairy"], budget: 420 });

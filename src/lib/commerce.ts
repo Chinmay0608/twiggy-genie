@@ -7,6 +7,7 @@ import {
   checkDishOrderable,
   normalizeAllergenList,
   normalizeDiet,
+  restaurantMatchesPreferences,
   sanitizeRestaurantRecord,
 } from "./guardrails";
 import { syncOrderLifecycle } from "./simulator";
@@ -107,7 +108,7 @@ export async function searchRestaurants(
     : effectiveParams.veg_only
       ? "veg"
       : normalizeDiet(user.diet);
-  const avoidsShellfish = normalizeAllergenList(user.allergens).includes("shellfish");
+  const discoveryPreferences = { diet: effectiveDiet, allergens: user.allergens };
 
   const results: Array<SanitizedRestaurant & { safe_dish_count: number; matching_dishes: MenuDishView[] }> = [];
   const availableDishSet = params.include_available_dishes ? new Set<string>() : null;
@@ -116,7 +117,7 @@ export async function searchRestaurants(
     if (rest.city.toLowerCase() !== targetCity.toLowerCase()) continue;
     if (params.open_only && !rest.is_open) continue;
     if (params.min_rating !== undefined && rest.rating < params.min_rating) continue;
-    if (rest.cuisine.toLowerCase() === "seafood" && (effectiveDiet !== "nonveg" || avoidsShellfish)) continue;
+    if (!restaurantMatchesPreferences(rest, discoveryPreferences)) continue;
 
     const restDishes = dishesByRest.get(rest.id) ?? [];
     const safeDishes = restDishes.filter((dish) =>

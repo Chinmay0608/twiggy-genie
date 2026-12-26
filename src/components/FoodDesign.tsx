@@ -68,7 +68,7 @@ for (const cover of Object.values(COVERS_BY_ID)) {
 
 function isCoverSafeForProfile(dishName: string, diet?: string, allergens: string[] = []): boolean {
   const meta = COVER_DISH_SAFETY[dishName.toLowerCase()];
-  if (!meta) return true;
+  if (!meta) return false;
   if (diet === "jain" && (!meta.jain || meta.vegType !== "veg")) return false;
   if (diet === "veg" && meta.vegType !== "veg") return false;
   if (diet === "eggetarian" && meta.vegType === "nonveg") return false;
@@ -80,55 +80,32 @@ export function baseDishName(name: string) {
   return name.replace(/\s*\((?:Regular|Large|Special|Combo)\)\s*$/i, "").trim();
 }
 
-export function cuisineImage(cuisine: string) {
-  const name = cuisine.toLowerCase();
-  const category = FOOD_CATEGORIES.find(({ title }) => name.includes(title.toLowerCase()));
-  if (category) return "/food/" + category.slug + ".webp";
-  if (name.includes("seafood")) return "/food/chinese.webp";
-  if (name.includes("healthy")) return "/food/south-indian.webp";
-  return "/food/north-indian.webp";
-}
-
-function pickUniqueCandidate(candidates: string[], id: string, usedSrcs?: Set<string>): string | undefined {
-  if (candidates.length === 0) return undefined;
-  const seed = Number.parseInt(id.replace(/\D/g, ""), 10) || 0;
-  for (let offset = 0; offset < candidates.length; offset++) {
-    const candidate = candidates[(seed + offset) % candidates.length];
-    if (!usedSrcs?.has(candidate)) return candidate;
-  }
-  return candidates[seed % candidates.length];
-}
-
 export function restaurantCover(
   id: string,
-  cuisine: string,
-  safeDishes?: Array<{ name: string; veg_type?: string }>,
+  safeDishes: ReadonlyArray<{ name: string }> = [],
   diet?: string,
   allergens: string[] = [],
   usedSrcs?: Set<string>,
 ) {
   const cover = COVERS_BY_ID[id];
-  if (cover && isCoverSafeForProfile(cover.dish, diet, allergens)) {
+  const labels = new Map(safeDishes.map(({ name }) => {
+    const label = baseDishName(name);
+    return [label.toLowerCase(), label];
+  }));
+  if (cover && labels.has(cover.dish.toLowerCase()) && isCoverSafeForProfile(cover.dish, diet, allergens) && !usedSrcs?.has(cover.src)) {
     usedSrcs?.add(cover.src);
     return cover;
   }
 
-  const dishCandidates: string[] = [];
-  let chosenLabel = "";
-  for (const dish of safeDishes ?? []) {
-    const label = baseDishName(dish.name);
-    if (!chosenLabel) chosenLabel = label;
-    for (const src of COVER_POOL_BY_DISH[label.toLowerCase()] ?? []) {
-      if (!dishCandidates.includes(src)) dishCandidates.push(src);
-    }
-  }
-  const fallbackCategorySrc = cuisineImage(cuisine);
-  const pool = dishCandidates.filter((src) => !usedSrcs?.has(src));
-  const pickedSrc =
-    pickUniqueCandidate(pool.length > 0 ? pool : dishCandidates.length > 0 ? [...dishCandidates, fallbackCategorySrc] : [fallbackCategorySrc], id, usedSrcs) ??
-    fallbackCategorySrc;
-  usedSrcs?.add(pickedSrc);
-  return { dish: chosenLabel, src: pickedSrc };
+  const candidates = [...labels]
+    .filter(([key]) => isCoverSafeForProfile(key, diet, allergens))
+    .flatMap(([key, dish]) => (COVER_POOL_BY_DISH[key] ?? []).filter((src) => !usedSrcs?.has(src))
+      .map((src) => ({ dish, src })));
+  if (!candidates.length) return;
+  const seed = Number.parseInt(id.replace(/\D/g, ""), 10) || 0;
+  const picked = candidates[seed % candidates.length];
+  usedSrcs?.add(picked.src);
+  return picked;
 }
 
 export function assignRestaurantCovers<
@@ -148,10 +125,8 @@ export function assignRestaurantCovers<
 
   for (const restaurant of restaurants) {
     if (resolved.has(restaurant.id)) continue;
-    resolved.set(
-      restaurant.id,
-      restaurantCover(restaurant.id, restaurant.cuisine, restaurant.matching_dishes, diet, allergens, usedSrcs),
-    );
+    const cover = restaurantCover(restaurant.id, restaurant.matching_dishes, diet, allergens, usedSrcs);
+    if (cover) resolved.set(restaurant.id, cover);
   }
 
   return resolved;

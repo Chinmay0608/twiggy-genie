@@ -69,7 +69,7 @@ curl -X POST http://localhost:3000/api/eval/token \
 | **G1 Tool Trace** | Done | Expandable MCP tool-call trace cards with arguments, pass/blocked status, and latency |
 | **G2 Preference Memory** | Done | User order history updates favorite cuisines, restaurants, and recent dishes in MongoDB |
 | **G3 Live Order SSE** | Done | `GET /api/orders/[id]/stream` pushes real-time status changes directly into the chat |
-| **Bonus Features** | Done | GPS **"Locate me"** (`/api/location/reverse`) + neighbourhood quick-picks, Voice input/TTS (`Web Speech API`), Hinglish comprehension, Time-of-day/weather meal banner, Shareable Group Order links (`/group/[code]`), City/diet-filtered dish picker |
+| **Bonus Features** | Done | GPS **"Locate me"** (`/api/location/reverse`) + neighbourhood quick-picks, Hinglish comprehension, Shareable Group Order links (`/group/[code]`), City/diet-filtered dish picker, Menu dish sorting |
 
 ---
 

@@ -1,25 +1,25 @@
 "use client";
 
 import { ArrowLeft, ArrowRight } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 const FOOD_PICKS = [
-  { title: "Veg Dum Biryani", image: [0, 0] },
-  { title: "Paneer Butter Masala", image: [0, 1] },
-  { title: "Masala Dosa", image: [1, 0] },
-  { title: "Idli Sambar", image: [1, 1] },
-  { title: "Chole Bhature", image: [2, 0] },
-  { title: "Pav Bhaji", image: [2, 1] },
-  { title: "Veg Hakka Noodles", image: [3, 0] },
-  { title: "Gulab Jamun", image: [3, 1] },
-  { title: "Aloo Paratha", image: [0, 2] },
-  { title: "Rava Upma", image: [0, 3] },
-  { title: "Pani Puri", image: [1, 2] },
-  { title: "Vada Pav", image: [1, 3] },
-  { title: "Veg Thali", image: [2, 2] },
-  { title: "Schezwan Fried Rice", image: [2, 3] },
-  { title: "Millet Khichdi", image: [3, 2] },
-  { title: "Rasmalai", image: [3, 3] },
+  { title: "Veg Dum Biryani", src: "/food/picks/veg-dum-biryani.webp" },
+  { title: "Paneer Butter Masala", src: "/food/picks/paneer-butter-masala.webp" },
+  { title: "Masala Dosa", src: "/food/picks/masala-dosa.webp" },
+  { title: "Idli Sambar", src: "/food/picks/idli-sambar.webp" },
+  { title: "Chole Bhature", src: "/food/picks/chole-bhature.webp" },
+  { title: "Pav Bhaji", src: "/food/picks/pav-bhaji.webp" },
+  { title: "Veg Hakka Noodles", src: "/food/picks/veg-hakka-noodles.webp" },
+  { title: "Gulab Jamun", src: "/food/picks/gulab-jamun.webp" },
+  { title: "Aloo Paratha", src: "/food/picks/aloo-paratha.webp" },
+  { title: "Rava Upma", src: "/food/picks/rava-upma.webp" },
+  { title: "Pani Puri", src: "/food/picks/pani-puri.webp" },
+  { title: "Vada Pav", src: "/food/picks/vada-pav.webp" },
+  { title: "Veg Thali", src: "/food/picks/veg-thali.webp" },
+  { title: "Schezwan Fried Rice", src: "/food/picks/schezwan-fried-rice.webp" },
+  { title: "Millet Khichdi", src: "/food/picks/millet-khichdi.webp" },
+  { title: "Rasmalai", src: "/food/picks/rasmalai.webp" },
 ];
 
 export default function FoodPicker({
@@ -33,7 +33,10 @@ export default function FoodPicker({
 }) {
   const id = useId();
   const strip = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [edges, setEdges] = useState({ start: true, end: false });
+  const [hoveredTitle, setHoveredTitle] = useState<string | null>(null);
+  const [indicator, setIndicator] = useState({ left: 0, top: 0, width: 0, visible: false });
 
   const visiblePicks = availableDishes
     ? FOOD_PICKS.filter(({ title }) =>
@@ -41,24 +44,53 @@ export default function FoodPicker({
       )
     : FOOD_PICKS;
   const pickSignature = visiblePicks.map((item) => item.title).join("|");
+  const activeTitle = visiblePicks.find((item) => item.title.toLowerCase() === query.toLowerCase())?.title ?? null;
+  const indicatorTitle = hoveredTitle ?? activeTitle;
 
-  function updateEdges() {
+  const updateEdges = useCallback(() => {
     const list = strip.current;
     if (!list) return;
     const start = list.scrollLeft <= 1;
     const end = list.scrollLeft + list.clientWidth >= list.scrollWidth - 1;
     setEdges((previous) => previous.start === start && previous.end === end ? previous : { start, end });
-  }
+  }, []);
+
+  const syncIndicator = useCallback(() => {
+    if (!indicatorTitle) {
+      setIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    const btn = itemRefs.current.get(indicatorTitle);
+    if (!btn) {
+      setIndicator((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+      return;
+    }
+    const label = btn.querySelector<HTMLElement>(".food-pick-label");
+    const width = label
+      ? Math.max(36, Math.min(label.offsetWidth + 8, Math.max(36, btn.offsetWidth - 12)))
+      : Math.max(36, Math.min(56, btn.offsetWidth - 16));
+    const left = btn.offsetLeft + (btn.offsetWidth - width) / 2;
+    const top = btn.offsetTop + btn.offsetHeight - 4;
+    setIndicator({ left, top, width, visible: true });
+  }, [indicatorTitle]);
 
   useEffect(() => {
     const list = strip.current;
     if (!list) return;
     list.scrollLeft = 0;
-    const observer = new ResizeObserver(updateEdges);
+    const observer = new ResizeObserver(() => {
+      updateEdges();
+      syncIndicator();
+    });
     observer.observe(list);
     updateEdges();
+    syncIndicator();
     return () => observer.disconnect();
-  }, [pickSignature]);
+  }, [pickSignature, updateEdges, syncIndicator]);
+
+  useEffect(() => {
+    syncIndicator();
+  }, [syncIndicator]);
 
   if (availableDishes && visiblePicks.length === 0) {
     return null;
@@ -98,13 +130,41 @@ export default function FoodPicker({
           style={{ "--pick-count": visiblePicks.length } as CSSProperties}
           className={"food-picker-strip" + (isCompact ? " is-compact" : "")}
           onScroll={updateEdges}
+          onMouseLeave={() => setHoveredTitle(null)}
         >
-          {visiblePicks.map(({ title, image: [column, row] }) => (
-            <button key={title} type="button" className="food-pick" aria-pressed={query.toLowerCase() === title.toLowerCase()} onClick={() => onPick(title)}>
-              <span className="food-pick-photo" aria-hidden="true" style={{ backgroundPosition: `${column / 3 * 100}% ${row / 3 * 100}%` }} />
-              <span>{title}</span>
-            </button>
-          ))}
+          {visiblePicks.map(({ title, src }) => {
+            const pressed = query.toLowerCase() === title.toLowerCase();
+            return (
+              <button
+                key={title}
+                ref={(el) => {
+                  if (el) itemRefs.current.set(title, el);
+                  else itemRefs.current.delete(title);
+                }}
+                type="button"
+                className="food-pick"
+                aria-pressed={pressed}
+                onMouseEnter={() => setHoveredTitle(title)}
+                onFocus={() => setHoveredTitle(title)}
+                onBlur={() => setHoveredTitle((current) => (current === title ? null : current))}
+                onClick={() => onPick(title)}
+              >
+                <span className="food-pick-photo" aria-hidden="true">
+                  <span className="food-pick-halo" />
+                  <span className="food-pick-plate" style={{ backgroundImage: `url("${src}")` }} />
+                </span>
+                <span className="food-pick-label">{title}</span>
+              </button>
+            );
+          })}
+          <span
+            aria-hidden="true"
+            className={"food-pick-indicator" + (indicator.visible ? " is-visible" : "")}
+            style={{
+              width: `${indicator.width}px`,
+              transform: `translate3d(${indicator.left}px, ${indicator.top}px, 0)`,
+            }}
+          />
         </div>
         {canScroll && (
           <button
