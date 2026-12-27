@@ -1,7 +1,9 @@
 # Twiggy Genie — Order Food from Any AI Assistant over MCP
 
 **India AI Open · Round 2 (AI Engineer · Build)**  
-A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployable in one click to **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-3.1-flash-lite`) fallback.
+**Live Deployment:** https://twiggy-genie-skillbridge1.vercel.app  
+**Remote MCP Endpoint:** `https://twiggy-genie-skillbridge1.vercel.app/mcp`  
+A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployed on **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-3.1-flash-lite`) fallback.
 
 ---
 
@@ -83,7 +85,7 @@ Evaluated across all **40 intents** in `src/data/intents.json`:
 
 | Mode | Intents Run | Task Success | Constraint Violations | Avg Tool Calls | Avg Latency | Est. Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| Offline Deterministic Planner (`npm run eval`) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.2 ms | \$0.000000 |
+| Offline Deterministic Planner (`npm run eval`) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.7 ms | \$0.000000 |
 | Live LLM (`EVAL_USE_LLM=true npm run eval`, Groq + Fallback) | 40 / 40 | **33 / 40 (82.5%)** | **0** | 1.73 | 1105.2 ms | \$0.016690 |
 
 The offline run uses the shipped dataset and the same commerce and checkout code as the app. It checks cart contents and totals with fees, follows up with explicit confirmation on ordering cases, and reports task failures separately from constraint violations. Latency is in-process.
