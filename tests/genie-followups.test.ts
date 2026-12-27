@@ -530,4 +530,31 @@ describe("Genie conversation follow-ups", () => {
     expect(ambiguous.reply.match(/\?/g)?.length).toBe(1);
     expect((await store.getCart(user.id)).items).toHaveLength(0);
   });
+
+  it("adds the fastest suggested dish when asked to pick from prior recommendations in fallback mode", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, {
+      password: "fixture-password", diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 500,
+    });
+    const recommended = await runGenieTurn({
+      store,
+      user,
+      preferredProvider: "fallback",
+      messages: [{ role: "user", content: "Suggest spicy veg options under ₹350" }],
+    });
+    const picked = await runGenieTurn({
+      store,
+      user,
+      preferredProvider: "fallback",
+      messages: [
+        { role: "user", content: "Suggest spicy veg options under ₹350" },
+        { role: "assistant", content: recommended.reply },
+        { role: "user", content: "Add the fastest one from your suggestions." },
+      ],
+    });
+    expect(picked.checkout_id).toBeDefined();
+    expect(picked.traces.map((trace) => trace.tool)).toContain("add_to_cart");
+    const cart = await store.getCart(user.id);
+    expect(cart.items.length).toBeGreaterThan(0);
+  });
 });

@@ -109,7 +109,10 @@ function conversationAction(text: string): "read" | "cart" | "cancel" {
   if (/\b(?:do not|don't|don’t|never)\s+(?:add|order|cancel|want|place|change)\b/i.test(latest)) return "read";
   if (/^(?:(?:please|can you|could you|would you)\s+)*cancel\b(?![^?]*\b(?:if|when|possible|fee|policy)\b)/i.test(latest)) return "cancel";
   if (/^(?:my |the )?order (?:status|history)\b/i.test(latest)) return "read";
-  if (CART_REQUEST.test(latest) || /^i (?:want|(?:would|['’]d) like)\b/i.test(latest)) {
+  if (CART_REQUEST.test(latest)) {
+    return /\b(?:know|find out|whether|to see)\b/i.test(latest) ? "read" : "cart";
+  }
+  if (/^i (?:want|(?:would|['’]d) like)\b/i.test(latest)) {
     return /\b(?:know|find out|whether|to see|recommendations|suggestions|options|ideas)\b/i.test(latest) ? "read" : "cart";
   }
   if (QUESTION_START.test(latest) || latest.includes("?") ||
@@ -573,6 +576,17 @@ async function invokeAgentToolCall(params: {
   return exec;
 }
 
+function readProviderKeys(prefix: string): string[] {
+  const keys: string[] = [];
+  const primary = process.env[prefix]?.trim();
+  if (primary) keys.push(primary);
+  for (let i = 2; i <= 10; i++) {
+    const val = process.env[`${prefix}${i}`]?.trim();
+    if (val) keys.push(val);
+  }
+  return [...new Set(keys)];
+}
+
 async function runWithGroq(params: {
   store: TwiggyStore;
   user: UserProfile;
@@ -582,8 +596,8 @@ async function runWithGroq(params: {
   availableTools: ToolSpec[];
   onEvent?: (e: StreamEvent) => void;
 }) {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey) throw new Error("GROQ_API_KEY missing");
+  const apiKeys = readProviderKeys("GROQ_API_KEY");
+  if (apiKeys.length === 0) throw new Error("GROQ_API_KEY missing");
 
   const candidateModels = [...new Set([
     process.env.GROQ_MODEL?.trim(),
@@ -592,7 +606,8 @@ async function runWithGroq(params: {
     "openai/gpt-oss-120b",
   ].filter(Boolean) as string[])];
 
-  const groq = new Groq({ apiKey, maxRetries: 0, timeout: 8000 });
+  let keyIdx = 0;
+  let groq = new Groq({ apiKey: apiKeys[keyIdx], maxRetries: 0, timeout: 8000 });
   let model = candidateModels[0];
   const turnDeadline = Date.now() + 22_000;
 
@@ -622,30 +637,39 @@ async function runWithGroq(params: {
     }
     let completion: Groq.Chat.Completions.ChatCompletion | null = null;
     let lastErr: unknown;
-    for (const candidate of candidateModels) {
-      try {
-        const response = await groq.chat.completions.create({
-          model: candidate,
-          messages: groqMessages,
-          tools,
-          tool_choice: "auto",
-          temperature: 0.2,
-          max_completion_tokens: 1800,
-          ...(candidate.startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}),
-        });
-        promptTokens += response.usage?.prompt_tokens ?? 0;
-        completionTokens += response.usage?.completion_tokens ?? 0;
-        if (!response.choices[0] || response.choices[0].finish_reason === "length") {
-          lastErr = new Error("The model returned an incomplete response");
-          continue;
+    outer: for (let attemptKey = 0; attemptKey < apiKeys.length; attemptKey++) {
+      const idx = (keyIdx + attemptKey) % apiKeys.length;
+      if (attemptKey > 0) {
+        groq = new Groq({ apiKey: apiKeys[idx], maxRetries: 0, timeout: 8000 });
+      }
+      for (const candidate of candidateModels) {
+        if (Date.now() > turnDeadline) break outer;
+        try {
+          const response = await groq.chat.completions.create({
+            model: candidate,
+            messages: groqMessages,
+            tools,
+            tool_choice: "auto",
+            temperature: 0.2,
+            max_completion_tokens: 1800,
+            ...(candidate.startsWith("openai/gpt-oss-") ? { reasoning_effort: "low" } : {}),
+          });
+          promptTokens += response.usage?.prompt_tokens ?? 0;
+          completionTokens += response.usage?.completion_tokens ?? 0;
+          if (!response.choices[0] || response.choices[0].finish_reason === "length") {
+            lastErr = new Error("The model returned an incomplete response");
+            continue;
+          }
+          completion = response;
+          model = candidate;
+          keyIdx = idx;
+          break outer;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!/model_not_found|404|400|429|rate_limit|tool|timeout|timed out|abort/i.test(msg)) break outer;
+          if (/429|rate_limit/i.test(msg) && apiKeys.length > 1) break;
         }
-        completion = response;
-        model = candidate;
-        break;
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!/model_not_found|404|400|429|rate_limit|tool|timeout|timed out|abort/i.test(msg)) break;
       }
     }
     if (!completion) throw lastErr;
@@ -715,15 +739,16 @@ async function runWithGemini(params: {
   availableTools: ToolSpec[];
   onEvent?: (e: StreamEvent) => void;
 }) {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) throw new Error("GEMINI_API_KEY missing");
+  const apiKeys = readProviderKeys("GEMINI_API_KEY");
+  if (apiKeys.length === 0) throw new Error("GEMINI_API_KEY missing");
 
   const candidates = [...new Set([
     process.env.GEMINI_MODEL?.trim(),
     "gemini-3.1-flash-lite",
     "gemini-flash-latest",
   ].filter((value): value is string => Boolean(value)))];
-  const ai = new GoogleGenAI({ apiKey });
+  let keyIdx = 0;
+  let ai = new GoogleGenAI({ apiKey: apiKeys[keyIdx] });
   let model: string | undefined;
 
   const contents: Content[] =
@@ -760,17 +785,23 @@ async function runWithGemini(params: {
     });
     let response: Awaited<ReturnType<typeof generate>> | undefined;
     let unavailable: unknown;
-    for (const candidate of model ? [model] : candidates) {
-      if (Date.now() >= turnDeadline) break;
-      try {
-        response = await generate(candidate);
-        if (!model) params.onEvent?.({ type: "meta", provider: "gemini", model: candidate });
-        model = candidate;
-        break;
-      } catch (err) {
-        const status = (err as { status?: number }).status;
-        if (model || status && status !== 404 && status !== 429 && status < 500) throw err;
-        unavailable = err;
+    outerGemini: for (let attemptKey = 0; attemptKey < apiKeys.length; attemptKey++) {
+      const idx = (keyIdx + attemptKey) % apiKeys.length;
+      if (attemptKey > 0) ai = new GoogleGenAI({ apiKey: apiKeys[idx] });
+      for (const candidate of model ? [model] : candidates) {
+        if (Date.now() >= turnDeadline) break outerGemini;
+        try {
+          response = await generate(candidate);
+          if (!model) params.onEvent?.({ type: "meta", provider: "gemini", model: candidate });
+          model = candidate;
+          keyIdx = idx;
+          break outerGemini;
+        } catch (err) {
+          const status = (err as { status?: number }).status;
+          unavailable = err;
+          if (status === 429 && apiKeys.length > 1) break;
+          if (model || (status && status !== 404 && status !== 429 && status < 500)) throw err;
+        }
       }
     }
     if (!response) throw unavailable ?? new Error("Gemini turn deadline exceeded");
@@ -853,7 +884,12 @@ function partySize(text: string): number | undefined {
 
 function requestedRestaurant(text: string) {
   const name = /\b(?:from|at)\s+([^,.!?]+?)(?=\s+(?:under|within|below|with (?:a |my )?budget)\b|[,."!?]|$)/i.exec(text)?.[1].trim();
-  if (!name || /^(?:(?:an?|any|some)\s+)?(?:open\s+)?(?:restaurant|place)(?:\s+(?:nearby|in (?:my|our|this) city))?$/i.test(name)) {
+  if (
+    !name ||
+    /^(?:(?:an?|any|some)\s+)?(?:open\s+)?(?:restaurant|place)(?:\s+(?:nearby|in (?:my|our|this) city))?$/i.test(name) ||
+    /^(?:(?:the|those|these|your|my|that|previous|earlier|above)\s+)*(?:suggestions?|recommendations?|options?|choices?|picks?|results?|items?|dishes?|list|above|earlier|before|past orders?|order history)$/i.test(name) ||
+    /^(?:bengaluru|bangalore|mumbai|delhi|hyderabad|chennai|pune)$/i.test(name)
+  ) {
     return undefined;
   }
   return name;
@@ -1130,11 +1166,13 @@ async function runDeterministicFallback(params: {
     ? undefined : cuisines.find(([pattern]) => pattern.test(text))?.[1];
   const mealSuggested = params.action === "read" && wantsSavoryMeal(text);
   const maxSpice = /\b(?:light|mild|less spicy|not spicy)\b/i.test(text) ? 2 : undefined;
+  const wantsFastest = /\bfast(?:est)?|quick(?:est)?|jaldi\b/i.test(text);
   const filters = {
     query: dishQuery,
     max_eta_minutes: eta ? Number(eta[1]) : undefined,
     min_spice: maxSpice === undefined && /\bspicy\b/i.test(text) ? 3 : undefined,
     max_spice: maxSpice,
+    ...(wantsFastest ? { sort_by: "eta" as const } : {}),
   };
 
   const fitsTotal = (dish: { id: string; restaurant_id: string; price: number }) => {
@@ -1161,10 +1199,25 @@ async function runDeterministicFallback(params: {
     choices = restaurants.flatMap((restaurant) => restaurant.matching_dishes.map((dish) => ({ dish, restaurant: restaurant.name })));
   }
 
-  const eligible = choices.filter(({ dish }) =>
+  let eligible = choices.filter(({ dish }) =>
     (!dishQuery || dish.name.toLowerCase().includes(dishQuery)) && fitsTotal(dish),
   );
-  const dish = eligible[0]?.dish;
+  if (params.action === "cart" && !dishQuery && !cuisine && !restaurantRef) {
+    const lastAssistant = [...params.messages].reverse().find((m) => m.role === "assistant")?.content.toLowerCase() ?? "";
+    if (lastAssistant) {
+      const fromSuggestion = eligible.filter(({ dish, restaurant }) =>
+        lastAssistant.includes(dish.name.toLowerCase()) || lastAssistant.includes(restaurant.toLowerCase()),
+      );
+      if (fromSuggestion.length > 0) eligible = fromSuggestion;
+    }
+  }
+  if (/\b(?:fast(?:est)?|quick(?:est)?|jaldi)\b/i.test(text)) {
+    eligible = [...eligible].sort((a, b) => a.dish.eta_minutes - b.dish.eta_minutes || b.dish.rating - a.dish.rating);
+  } else if (/\b(?:cheap(?:est)?|lowest)\b/i.test(text)) {
+    eligible = [...eligible].sort((a, b) => a.dish.price - b.dish.price);
+  }
+  const pickIndex = /\bsecond\b/i.test(text) ? 1 : /\bthird\b/i.test(text) ? 2 : 0;
+  const dish = eligible[pickIndex]?.dish ?? eligible[0]?.dish;
   if (!dish) {
     const target = dishQuery ?? (cuisine ? cuisine + " dish" : "dish");
     const budget = maxTotal === undefined ? "" : " within ₹" + maxTotal + " including delivery and tax";
@@ -1316,8 +1369,8 @@ export async function runGenieTurn(params: {
   }
 
   const pref = params.preferredProvider ?? "auto";
-  const tryGroqFirst = pref === "groq" || (pref === "auto" && Boolean(process.env.GROQ_API_KEY?.trim()));
-  const canGemini = pref !== "fallback" && Boolean(process.env.GEMINI_API_KEY?.trim());
+  const tryGroqFirst = pref === "groq" || (pref === "auto" && readProviderKeys("GROQ_API_KEY").length > 0);
+  const canGemini = pref !== "fallback" && readProviderKeys("GEMINI_API_KEY").length > 0;
 
   if (!outcome && tryGroqFirst) {
     try {
