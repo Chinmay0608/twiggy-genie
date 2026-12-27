@@ -411,12 +411,33 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
 
   useEffect(() => {
     const saved = typeof window !== "undefined" ? localStorage.getItem("twiggy_token") || "" : "";
-    if (saved) setToken(saved);
-    if (initialSession) return;
-    if (saved) {
-      setRestoringSession(true);
-      void refreshAll(saved, true).finally(() => setRestoringSession(false)).catch(() => {});
+    if (!saved) return;
+    if (initialSession) {
+      // The server already validated the cookie. A cached bearer can be stale or belong to another account.
+      const sessionUserId = initialSession.user.id;
+      const controller = new AbortController();
+      void (async () => {
+        try {
+          const response = await fetch("/api/profile", {
+            headers: { Authorization: "Bearer " + saved },
+            signal: controller.signal,
+          });
+          const profile = response.ok ? await response.json() : null;
+          if (controller.signal.aborted || localStorage.getItem("twiggy_token") !== saved) return;
+          if (profile?.user?.id === sessionUserId) {
+            setToken(saved);
+          } else if (response.ok || response.status === 401) {
+            localStorage.removeItem("twiggy_token");
+          }
+        } catch {
+          // Requests can continue with the verified session cookie.
+        }
+      })();
+      return () => controller.abort();
     }
+    setToken(saved);
+    setRestoringSession(true);
+    void refreshAll(saved, true).finally(() => setRestoringSession(false)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
