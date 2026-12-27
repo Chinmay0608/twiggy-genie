@@ -243,6 +243,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const [authSuccess, setAuthSuccess] = useState("");
   const [authPending, setAuthPending] = useState(false);
   const [setupPending, setSetupPending] = useState(false);
+  const [checkoutPending, setCheckoutPending] = useState(false);
   const [view, setView] = useState<"browse" | "orders">(initialView);
   const [cartOpen, setCartOpen] = useState(false);
   const [genieOpen, setGenieOpen] = useState(false);
@@ -702,7 +703,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       const { notice, ...payload } = patch;
       const response = await fetch("/api/profile", {
         method: "PATCH", headers: { "Content-Type": "application/json", ...authHeaders }, body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(20000),
       });
       if (!response.ok) {
         setStatusNotice("Could not save your preferences. Check the address and budget.");
@@ -712,6 +713,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       setHighValueChecked(false);
       setPendingCoords(null);
       catalogRequest.current?.abort();
+      setCatalogLoading(true);
       setRestaurants([]);
       await refreshAll();
       if (!patch.completeSetup) {
@@ -1113,40 +1115,66 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   }
 
   async function handlePreviewCheckout() {
-    const res = await fetch("/api/orders/preview", { method: "POST", headers: authHeaders });
-    const data = await res.json();
-    if (!res.ok) {
-      setStatusNotice(data.error || "Could not preview order");
-      return;
+    if (checkoutPending) return;
+    setCheckoutPending(true);
+    setStatusNotice("");
+    try {
+      const res = await fetch("/api/orders/preview", { method: "POST", headers: authHeaders });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusNotice(data.error || "Could not preview order");
+        return;
+      }
+      setPreview(data);
+      setHighValueChecked(false);
+    } catch {
+      setStatusNotice("Could not preview order. Please try again.");
+    } finally {
+      setCheckoutPending(false);
     }
-    setPreview(data);
-    setHighValueChecked(false);
   }
 
   async function handleConfirmOrder() {
-    if (!preview) return;
-    const res = await fetch("/api/orders", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({
-        confirmation_id: preview.confirmation_id,
-        confirm_high_value: preview.requires_high_value_confirm ? highValueChecked : false,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      if (data.code !== "HIGH_VALUE_CONFIRMATION_REQUIRED") {
-        setPreview(null);
-        setHighValueChecked(false);
+    if (!preview || checkoutPending) return;
+    setCheckoutPending(true);
+    setStatusNotice("");
+    try {
+      const res = await fetch("/api/orders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({
+          confirmation_id: preview.confirmation_id,
+          confirm_high_value: preview.requires_high_value_confirm ? highValueChecked : false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.code !== "HIGH_VALUE_CONFIRMATION_REQUIRED") {
+          setPreview(null);
+          setHighValueChecked(false);
+        }
+        setStatusNotice(data.error || "Order rejected");
+        return;
       }
-      setStatusNotice(data.error || "Order rejected");
-      return;
+      const current = cartRef.current;
+      if (current) {
+        const emptied: Cart = { ...current, restaurant_id: null, restaurant_name: null, items: [], subtotal: 0 };
+        cartRef.current = emptied;
+        setCart(emptied);
+      }
+      setPricing(calculatePricing(0, 0));
+      setCartEta(null);
+      setPreview(null);
+      setHighValueChecked(false);
+      setCartOpen(false);
+      setView("orders");
+      setActiveOrder(data.order);
+      await refreshAll();
+    } catch {
+      setStatusNotice("Could not place your order. Please try again.");
+    } finally {
+      setCheckoutPending(false);
     }
-    setPreview(null);
-    setCartOpen(false);
-    setView("orders");
-    setActiveOrder(data.order);
-    await refreshAll();
   }
 
   async function handleOrderAction(orderId: string, action: "advance" | "cancel") {
@@ -1913,8 +1941,8 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             : preview ? <><div className="checkout-ready"><CheckCircle2 size={18} /> Ready to place your order</div>
             {preview.warnings.map((warning) => <p className="feedback" key={warning}>{warning}</p>)}
             {preview.requires_high_value_confirm && <label className="check-label"><input type="checkbox" checked={highValueChecked} onChange={(event) => setHighValueChecked(event.target.checked)} /> I confirm the total above ₹2,000</label>}
-            <button type="button" className="button primary wide" disabled={preview.requires_high_value_confirm && !highValueChecked} onClick={() => void handleConfirmOrder()}>Place order <span>{orderMoney(preview.total)}</span></button>
-          </> : <button type="button" className="button primary wide" onClick={() => void handlePreviewCheckout()}>Review order <ArrowRight size={17} /></button>}
+            <button type="button" className="button primary wide" disabled={checkoutPending || (preview.requires_high_value_confirm && !highValueChecked)} onClick={() => void handleConfirmOrder()}>{checkoutPending ? "Placing order…" : <>Place order <span>{orderMoney(preview.total)}</span></>}</button>
+          </> : <button type="button" className="button primary wide" disabled={checkoutPending} onClick={() => void handlePreviewCheckout()}>{checkoutPending ? "Reviewing…" : <>Review order <ArrowRight size={17} /></>}</button>}
         </> : <div className="empty-card cart-empty"><ShoppingBag /><h3>Your cart is empty</h3><p>Add something from a restaurant to get started.</p><button type="button" className="button primary" onClick={() => { setCartOpen(false); navigate("browse"); }}>Explore restaurants</button></div>}
         {statusNotice && <p role="status" className="feedback">{statusNotice}</p>}
         <div className="group-shortcut"><Share2 size={19} /><div><b>Ordering together?</b>
