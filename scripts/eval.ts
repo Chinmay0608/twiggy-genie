@@ -38,6 +38,7 @@ async function main() {
 
   for (const intent of subset) {
     const { user } = await createEvalOrSignupUser(store, {
+      password: "fixture-password",
       diet: intent.profile.diet,
       allergens: intent.profile.allergens,
       city: intent.profile.city,

@@ -1,7 +1,39 @@
 import { describe, expect, it } from "vitest";
-import { parseCartPreview, parseGenieReply, parseOrderPlaced, parseStructuredBlocks } from "@/lib/format-genie-message";
+import { formatDishRecommendations, genieReplyForSpeech, parseCartPreview, parseGenieReply, parseOrderPlaced, parseStructuredBlocks } from "@/lib/format-genie-message";
 
 describe("format-genie-message", () => {
+  it("renders model tables, headings and continued lists without interpreting HTML", () => {
+    const content = [
+      "### Dinner picks", "", "Dish | Restaurant | Total | ETA", "--- | --- | ---: | :---:",
+      "**Paneer Butter Masala** | Tadka Cafe 73 | ₹429 | 39 min",
+      "Kadai Paneer \\| Combo | <b>Chaat House 49</b> | ₹222 | 51 min",
+      "", "- Totals include delivery", "  and tax.",
+    ].join("\n");
+    expect(parseStructuredBlocks(content)).toEqual([
+      { type: "heading", text: "Dinner picks" },
+      {
+        type: "table", headers: ["Dish", "Restaurant", "Total", "ETA"], alignments: ["start", "start", "end", "center"],
+        rows: [["**Paneer Butter Masala**", "Tadka Cafe 73", "₹429", "39 min"],
+          ["Kadai Paneer | Combo", "<b>Chaat House 49</b>", "₹222", "51 min"]],
+      },
+      { type: "bullet_list", items: ["Totals include delivery and tax."] },
+    ]);
+    expect(genieReplyForSpeech(content)).toContain("Restaurant: Tadka Cafe 73, Total: rupees 429");
+    expect(genieReplyForSpeech(content)).not.toContain("---");
+    expect(parseStructuredBlocks("Dosa | Idli\nAn ordinary paragraph")).toEqual([
+      { type: "paragraph", text: "Dosa | Idli\nAn ordinary paragraph" },
+    ]);
+  });
+
+  it("labels one recommendation and formats multiple choices as a comparison", () => {
+    const pick = { dish: "Masala Dosa", restaurant: "Chaat Hub 1", total: 215, eta: 28 };
+    const single = parseStructuredBlocks(formatDishRecommendations("One option", [pick]));
+    expect(single.map((block) => block.type)).toEqual(["heading", "paragraph", "bullet_list"]);
+    const several = parseStructuredBlocks(formatDishRecommendations("Dinner picks", [pick, { ...pick, dish: "Idli" }]));
+    expect(several[1]).toMatchObject({ type: "table", headers: ["Dish", "Restaurant", "Total", "ETA"] });
+    expect(parseStructuredBlocks(formatDishRecommendations("Dinner picks", [pick], { table: true }))[1]).toMatchObject({ type: "table" });
+  });
+
   it("parses cart preview replies into structured fields", () => {
     const sample = `Cart preview from Tadka Cafe 73
 1× Kadai Paneer (Regular), 2× Garlic Naan

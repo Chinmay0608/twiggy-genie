@@ -5,7 +5,7 @@ import { publicUserView } from "./request-auth";
 import { syncOrderLifecycle } from "./simulator";
 import type { Cart, OrderRecord } from "./types";
 
-export type InitialCatalogRestaurant = Awaited<ReturnType<typeof searchRestaurants>>["restaurants"][number];
+type InitialCatalogRestaurant = Awaited<ReturnType<typeof searchRestaurants>>["restaurants"][number];
 
 export interface InitialSessionData {
   user: ReturnType<typeof publicUserView>;

@@ -362,6 +362,20 @@ describe("Required HTTP & MCP endpoint contract", () => {
     );
     const uniqueSrcs = new Set([...hydBiryaniCovers.values()].map((c) => c.src));
     expect(uniqueSrcs.size).toBe(5);
+
+    const custardSearchCovers = assignRestaurantCovers(
+      [
+        { id: "R111", cuisine: "Desserts", matching_dishes: [{ name: "Fruit Custard", veg_type: "veg" }] },
+        { id: "R087", cuisine: "Desserts", matching_dishes: [{ name: "Fruit Custard (Large)", veg_type: "veg" }] },
+        { id: "R063", cuisine: "Desserts", matching_dishes: [{ name: "Fruit Custard", veg_type: "veg" }] },
+        { id: "R039", cuisine: "Desserts", matching_dishes: [{ name: "Fruit Custard", veg_type: "veg" }] },
+      ],
+      "veg",
+      [],
+      "Fruit Custard",
+    );
+    expect([...custardSearchCovers.values()].every((c) => c.dish === "Fruit Custard")).toBe(true);
+    expect([...custardSearchCovers.values()].every((c) => ["/food/restaurants/R023.webp", "/food/restaurants/R039.webp", "/food/restaurants/R119.webp"].includes(c.src))).toBe(true);
     expect(hydBiryaniCovers.get("R004")?.src).toBe("/food/restaurants/R004.webp");
     expect(hydBiryaniCovers.get("R052")?.src).toBe("/food/restaurants/R052.webp");
 

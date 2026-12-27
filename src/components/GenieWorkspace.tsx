@@ -3,19 +3,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Minus, Navigation, Plus, ReceiptText, Search, Send,
-  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils, X,
+  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
+  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils, Volume2, VolumeX, X,
 } from "lucide-react";
-import { CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
+import { CITY_COORDS, CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
 import { restaurantMatchesPreferences } from "@/lib/guardrails";
 import type { InitialSessionData } from "@/lib/initial-session";
 import { MENU_SORT_OPTIONS, sortMenuDishes, spiceLabel, type MenuSortOption } from "@/lib/menu-sort";
-import type { Cart, DietType, OrderRecord, ToolTraceEvent, UserProfile } from "@/lib/types";
-import { assignRestaurantCovers, baseDishName, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import { groupMenuDishes } from "@/lib/menu-sections";
+import type { Cart, DietType, OrderRecord, ToolTraceEvent } from "@/lib/types";
+import { assignRestaurantCovers, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 import FoodPicker from "./FoodPicker";
+import DishSearch from "./DishSearch";
 import GenieMessageContent from "./GenieMessageContent";
 import SiteFooter from "./SiteFooter";
-import { DELIVERY_CITIES, LandingPage } from "./LandingPage";
+import { useGenieVoice } from "./useGenieVoice";
+import { LandingPage } from "./LandingPage";
+
+const DELIVERY_CITIES = Object.keys(CITY_COORDS);
 
 interface UiDish {
   id: string;
@@ -193,9 +198,8 @@ const WELCOME_MESSAGE: UiMessage = {
 
 const SAMPLE_PROMPTS = [
   "Order something spicy under ₹300 that arrives in 30 minutes",
-  "Bhai 350 ke andar kuch spicy veg bhejo jaldi (Hinglish)",
-  "Order 10 paneer biryanis for the office",
-  "Suggest my usual or today's top pick",
+  "Bhai 350 ke andar kuch spicy veg bhejo jaldi",
+  "What should I eat right now?",
 ];
 
 interface GenieWorkspaceProps {
@@ -213,7 +217,7 @@ function initialStreetForUser(session?: InitialSessionData | null): string {
 }
 
 export default function GenieWorkspace({ initialSession = null, initialView = "browse" }: GenieWorkspaceProps) {
-  const [user, setUser] = useState<UserProfile | null>(initialSession?.user ?? null);
+  const [user, setUser] = useState<InitialSessionData["user"] | null>(initialSession?.user ?? null);
   const [token, setToken] = useState<string>("");
   const [restoringSession, setRestoringSession] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -274,11 +278,21 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const [activeOrder, setActiveOrder] = useState<OrderRecord | null>(initialSession?.orders[0] ?? null);
   const [orderHistory, setOrderHistory] = useState<OrderRecord[]>(initialSession?.orders ?? []);
   const [groupCode, setGroupCode] = useState<string | null>(null);
+  const [groupPending, setGroupPending] = useState(false);
+  const [manualInvite, setManualInvite] = useState("");
+  const groupStorageKey = user ? `twiggy_group_${user.id}` : "";
+  useEffect(() => {
+    setGroupCode(groupStorageKey ? localStorage.getItem(groupStorageKey) : null);
+    setManualInvite("");
+  }, [groupStorageKey]);
 
   // Chat & notifications
   const [messages, setMessages] = useState<UiMessage[]>([WELCOME_MESSAGE]);
   const reopenGenieAfterLogin = useRef(false);
   const [input, setInput] = useState("");
+  const inputRef = useRef(input);
+  inputRef.current = input;
+  const voice = useGenieVoice(genieOpen, () => inputRef.current, setInput);
   const [streaming, setStreaming] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
@@ -286,8 +300,8 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const lastBroadcastStatusRef = useRef<string>("");
 
-  const sortedMenuDishes = useMemo(
-    () => sortMenuDishes(menuDishes, menuSort),
+  const menuSections = useMemo(
+    () => groupMenuDishes(sortMenuDishes(menuDishes, menuSort)),
     [menuDishes, menuSort],
   );
 
@@ -422,6 +436,11 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       }
       if (guest) document.cookie = "twiggy_token=" + encodeURIComponent(data.token) + "; path=/; max-age=604800; SameSite=Lax";
       localStorage.setItem("twiggy_token", data.token);
+      if (!guest && user?.isGuest) {
+        // Load the account workspace with its own cart, profile, and search filters.
+        window.location.replace("/");
+        return;
+      }
       setToken(data.token);
       const signedIn = await refreshAll(data.token);
       if (signedIn) {
@@ -452,6 +471,12 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     setAuthMode(mode);
     setAuthError("");
     setAuthOpen(true);
+  }
+
+  function requestAccountForCheckout() {
+    setCartOpen(false);
+    setGenieOpen(false);
+    openAuth("login");
   }
 
   async function handleAuthSubmit(event: React.FormEvent) {
@@ -803,27 +828,56 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   }
 
   async function createGroupLink() {
-    const res = await fetch("/api/group", { method: "POST", headers: authHeaders });
-    if (res.ok) {
+    if (groupPending || !groupStorageKey) return;
+    setGroupPending(true);
+    setStatusNotice("");
+    try {
+      const res = await fetch("/api/group", { method: "POST", headers: authHeaders });
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not start a shared order.");
       setGroupCode(data.group.code);
+      setManualInvite("");
+      localStorage.setItem(groupStorageKey, data.group.code);
+    } catch (error) {
+      setStatusNotice(error instanceof TypeError ? "Could not start a shared order. Try again." : (error as Error).message);
+    } finally {
+      setGroupPending(false);
+    }
+  }
+
+  async function copyGroupInvite() {
+    if (!groupCode) return;
+    const invite = new URL("/group/" + encodeURIComponent(groupCode), window.location.origin).href;
+    try {
+      await navigator.clipboard.writeText(invite);
+      setManualInvite("");
+      setStatusNotice("Invite link copied.");
+    } catch {
+      setManualInvite(invite);
     }
   }
 
   async function syncGroupCart() {
-    if (!groupCode) return;
-    const res = await fetch(`/api/group/${groupCode}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ action: "sync_to_host_cart" }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setStatusNotice(data.error || "Could not sync group cart");
-      return;
+    if (!groupCode || groupPending) return;
+    setGroupPending(true);
+    setStatusNotice("");
+    try {
+      const res = await fetch(`/api/group/${groupCode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ action: "sync_to_host_cart" }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not sync group cart.");
+      setPreview(null);
+      setHighValueChecked(false);
+      await refreshAll();
+      setStatusNotice("Synced group items into your cart.");
+    } catch (error) {
+      setStatusNotice(error instanceof TypeError ? "Could not sync group cart. Try again." : (error as Error).message);
+    } finally {
+      setGroupPending(false);
     }
-    await refreshAll();
-    setStatusNotice("Synced group items into your cart");
   }
 
   function recoverExpiredChatSession(draft: string) {
@@ -876,6 +930,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   async function sendMessage(textToSend?: string) {
     const content = (textToSend ?? input).trim();
     if (!content || streaming) return;
+    voice.stopListening();
 
     const userMsg: UiMessage = { id: `u_${Date.now()}`, role: "user", content };
     const assistantId = `a_${Date.now() + 1}`;
@@ -954,6 +1009,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             refreshAll();
           } else if (ev.type === "done") {
             replied = true;
+            voice.speak(ev.reply);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -1031,22 +1087,13 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     </div>
   );
 
-  if (!user && restoringSession) return (
-    <main className="page-state">
-      <Brand />
-      <p>Restoring your session…</p>
-    </main>
-  );
-
-  if (!user) return (
-    <>
-      <LandingPage city={city} onCity={setCity} pending={authPending} error={authOpen ? "" : authError}
-        onExplore={browseAsGuest} onGenie={() => browseAsGuest("", "", true)} onAuth={openAuth} />
+  const authDialogs = <>
       {authOpen && !recoveryOpen && <ShopDialog className="landing-auth-dialog"
         title={authMode === "login" ? "Welcome back" : "Create an account"} close={() => setAuthOpen(false)}>
         <section className="landing-auth">
           <div className="auth-heading landing-auth-heading">
-            <p>{authMode === "login" ? "Log in to order from your favourite places." : "Create your account to start ordering."}</p>
+            <p>{user?.isGuest ? "Log in or create an account to place an order. Your account has its own cart." :
+              authMode === "login" ? "Log in to order from your favourite places." : "Create your account to start ordering."}</p>
           </div>
           <div className="auth-switch" data-mode={authMode}>
             <span className="auth-switch-indicator" aria-hidden="true" />
@@ -1066,8 +1113,10 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             {authError && <p className="feedback is-error" role="alert">{authError}</p>}
             <button className="button primary wide" type="submit" disabled={authPending}>{authMode === "signup" ? "Create account" : "Log in"}<ArrowRight size={17} /></button>
           </form>
-          <div className="auth-divider"><span>or</span></div>
-          <button className="button secondary wide" type="button" disabled={authPending} onClick={() => browseAsGuest()}>Continue as guest <ArrowRight size={16} /></button>
+          {!user && <>
+            <div className="auth-divider"><span>or</span></div>
+            <button className="button secondary wide" type="button" disabled={authPending} onClick={() => browseAsGuest()}>Continue as guest <ArrowRight size={16} /></button>
+          </>}
         </section>
       </ShopDialog>}
       {recoveryOpen && <ShopDialog title="Reset your password" close={() => setRecoveryOpen(false)}>
@@ -1079,6 +1128,20 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             <button type="submit" className="button primary wide" disabled={recoveryPending}>{recoveryPending ? "Sending…" : "Send reset link"}</button>
           </form>}
       </ShopDialog>}
+  </>;
+
+  if (!user && restoringSession) return (
+    <main className="page-state">
+      <Brand />
+      <p>Restoring your session…</p>
+    </main>
+  );
+
+  if (!user) return (
+    <>
+      <LandingPage city={city} onCity={setCity} pending={authPending} error={authOpen ? "" : authError}
+        onExplore={browseAsGuest} onGenie={() => browseAsGuest("", "", true)} onAuth={openAuth} />
+      {authDialogs}
     </>
   );
 
@@ -1087,7 +1150,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const budgetActive = withinBudget && !user.isEvalUser;
   const toggleBudget = () => void searchCatalog(searchQuery, cuisine, quickDelivery, user.city, undefined, { withinBudget: !withinBudget });
   const shippingLabel = user.needsPreferenceSetup ? "Add your delivery address" : user.address.street;
-  const coverMap = assignRestaurantCovers(restaurants, user.diet, user.allergens);
+  const coverMap = assignRestaurantCovers(restaurants, user.diet, user.allergens, searchQuery);
   const menuCover = selectedRestaurant
     ? restaurantCover(selectedRestaurant.id, menuDishes, user.diet, user.allergens)
     : undefined;
@@ -1118,6 +1181,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
 
   return (
     <div className="app-shell">
+      {authDialogs}
       <header className="app-header">
         <div className="header-inner">
           <Brand onHome={goHome} />
@@ -1126,7 +1190,8 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
           </button>
           <nav className="header-nav" aria-label="Main navigation">
             <button type="button" onClick={goHome} aria-current={view === "browse" ? "page" : undefined}>Explore</button>
-            <button type="button" onClick={() => navigate("orders")} aria-current={view === "orders" ? "page" : undefined}>Orders</button>
+            {user.isGuest ? <button type="button" onClick={() => openAuth("login")}>Log in</button> :
+              <button type="button" onClick={() => navigate("orders")} aria-current={view === "orders" ? "page" : undefined}>Orders</button>}
           </nav>
           <div className="header-actions">
             <button className="button cart-button" type="button" onClick={() => setCartOpen(true)} aria-label={"Cart, " + cartCount + " items"}><ShoppingBag size={18} /><span>Cart</span>{cartCount > 0 && <b>{cartCount}</b>}</button>
@@ -1144,12 +1209,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             <div className="browse-hero-content">
               <div className="hero-location"><MapPin size={15} /> {user.city}</div>
               <h1>What are you craving?</h1>
-              <form className="hero-search" role="search" onSubmit={(event) => { event.preventDefault(); void searchCatalog(searchQuery); }}>
-                <Search size={21} />
-                <input aria-label="Search restaurants and dishes" placeholder="Search for a dish or restaurant" value={searchQuery} onChange={(event) => { void searchCatalog(event.target.value); }} />
-                {searchQuery && <button type="button" className="icon-button" aria-label="Clear search" onClick={() => { void searchCatalog(""); }}><X size={17} /></button>}
-                <button className="button primary search-submit" type="submit">Search</button>
-              </form>
+              <DishSearch query={searchQuery} dishes={availableDishes} onSearch={(value) => void searchCatalog(value, "")} />
               <button className="hero-genie" type="button" onClick={() => startChat()}><Sparkles size={16} /> Let Genie find your meal <ArrowRight size={15} /></button>
             </div>
           </section>
@@ -1195,9 +1255,6 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               <div className="restaurant-grid" aria-busy={catalogLoading}>
                 {restaurants.map((restaurant) => {
                   const cover = coverMap.get(restaurant.id);
-                  const showCoverLabel = cover && restaurant.matching_dishes?.some(
-                    (dish) => baseDishName(dish.name).toLowerCase() === cover.dish.toLowerCase(),
-                  );
                   const etaLabel = restaurant.is_open
                     ? restaurant.distance_km !== undefined && restaurant.eta_minutes
                       ? `${restaurant.distance_km.toFixed(1)} km · ${restaurant.eta_minutes} min`
@@ -1208,7 +1265,6 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
                   return <button key={restaurant.id} type="button" className="restaurant-card" onClick={() => void openMenu(restaurant)} aria-label={restaurant.name + " (" + restaurant.id + ")"}>
                   <div className="restaurant-image">
                     {cover ? <FoodImage src={cover.src} /> : <Utensils className="restaurant-cover-placeholder" size={35} aria-hidden="true" />}
-                    {showCoverLabel && <span className="cover-dish">{cover.dish}</span>}
                     <span className="image-label">{etaLabel}</span>
                   </div>
                   <div className="restaurant-meta"><div><h3>{restaurant.name}</h3><p>{restaurant.cuisine}</p></div>
@@ -1249,31 +1305,39 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
                 </div>
               )}
             </div>
+            {menuSections.length > 1 && <nav className="menu-section-nav" aria-label="Jump to a dish section">
+              {menuSections.map(({ id, label }) => <a key={id} className="filter-chip" href={"#menu-section-" + encodeURIComponent(id)}>{label}</a>)}
+            </nav>}
             {blockedDishCount > 0 && <p className="blocked-details">{blockedDishCount} {blockedDishCount === 1 ? "dish" : "dishes"} hidden by your preferences</p>}
             {menuLoading ? <p role="status">Loading menu…</p> : menuError ? <div className="empty-card"><p>Couldn’t load this menu.</p><button type="button" className="button secondary" onClick={() => void openMenu(selectedRestaurant)}>Try again</button></div> : menuDishes.length === 0 ? <div className="empty-card"><Utensils /><h3>No dishes match your preferences</h3></div> :
-            <div className="menu-grid">{sortedMenuDishes.map((dish) => {
-              const quantity = cart?.items.find((item) => item.dish_id === dish.id)?.quantity ?? 0;
-              return <article className="dish-card" key={dish.id}>
-                <div className="dish-content"><span className={"diet-marker " + (dish.veg_type === "veg" ? "veg" : "meat")}>{dietLabel(dish.veg_type)}</span>
-                  <h3>{dish.name}</h3><p className="dish-price">{orderMoney(dish.price)}</p>
-                  <p>
-                    <Clock size={14} /> {dish.eta_minutes} min
-                    <span className={"spice-badge" + (dish.spice_level >= 3 ? " is-hot" : "")}>
-                      · {dish.spice_level >= 3 && <Flame size={13} />} {spiceLabel(dish.spice_level)}
-                    </span>
-                  </p>
-                </div>
-                <div className="dish-actions">
-                  {quantity > 0 ? <div className="stepper"><button type="button" aria-label={"Remove one " + dish.name} onClick={() => void manualQty(dish.id, quantity - 1)}><Minus size={15} /></button><b>{quantity}</b><button type="button" aria-label={"Add one " + dish.name} disabled={!selectedRestaurant.is_open || quantity >= 50} onClick={() => void manualQty(dish.id, quantity + 1)}><Plus size={15} /></button></div>
-                  : <button className="button add-button" type="button" disabled={!selectedRestaurant.is_open} onClick={() => void manualAddDish(dish.id)}>Add <Plus size={16} /></button>}
-                </div>
-              </article>;
-            })}</div>}
+            menuSections.map(({ id, label, dishes }) => <section key={id} className="menu-category" aria-labelledby={"menu-section-" + id}>
+              <h3 id={"menu-section-" + id}>{label}</h3>
+              <div className="menu-grid">{dishes.map((dish) => {
+                const quantity = cart?.items.find((item) => item.dish_id === dish.id)?.quantity ?? 0;
+                return <article className="dish-card" key={dish.id}>
+                  <div className="dish-content"><span className={"diet-marker " + (dish.veg_type === "veg" ? "veg" : "meat")}>{dietLabel(dish.veg_type)}</span>
+                    <h4>{dish.name}</h4><p className="dish-price">{orderMoney(dish.price)}</p>
+                    <p>
+                      <Clock size={14} /> {dish.eta_minutes} min
+                      <span className={"spice-badge" + (dish.spice_level >= 3 ? " is-hot" : "")}>
+                        · {dish.spice_level >= 3 && <Flame size={13} />} {spiceLabel(dish.spice_level)}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="dish-actions">
+                    {quantity > 0 ? <div className="stepper"><button type="button" aria-label={"Remove one " + dish.name} onClick={() => void manualQty(dish.id, quantity - 1)}><Minus size={15} /></button><b>{quantity}</b><button type="button" aria-label={"Add one " + dish.name} disabled={!selectedRestaurant.is_open || quantity >= 50} onClick={() => void manualQty(dish.id, quantity + 1)}><Plus size={15} /></button></div>
+                    : <button className="button add-button" type="button" disabled={!selectedRestaurant.is_open} onClick={() => void manualAddDish(dish.id)}>Add <Plus size={16} /></button>}
+                  </div>
+                </article>;
+              })}</div>
+            </section>)}
           </section>
         </>}
       </main>}
 
-      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}>
+      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}
+        headerAction={<button className="icon-button" type="button" aria-label="Read replies aloud" aria-pressed={voice.speakingEnabled}
+          onClick={voice.toggleSpeaking}>{voice.speakingEnabled ? <Volume2 size={19} /> : <VolumeX size={19} />}</button>}>
           <section className="chat-card" aria-label="Chat with Genie">
             <div className="chat-body" role="log" aria-label="Conversation">
               {(() => {
@@ -1287,7 +1351,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
                         traces={message.traces}
                         provider={message.provider}
                         streaming={streaming}
-                        canQuickConfirm={Boolean(message.checkout_id && message.id === lastChatMessageId)}
+                        canQuickConfirm={!user.isGuest && Boolean(message.checkout_id && message.id === lastChatMessageId)}
                         onQuickConfirm={() => void sendMessage("yes")}
                         onOpenOrders={() => {
                           setGenieOpen(false);
@@ -1307,10 +1371,25 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               </div>}
               <div ref={chatEndRef} />
             </div>
-            <form className="chat-form" onSubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
-              <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message Genie" placeholder="Ask Genie what’s good nearby…" />
-              <button type="submit" className="button primary" aria-label="Send message" disabled={streaming || !input.trim()}><Send size={18} /></button>
-            </form>
+            <div className="chat-composer">
+              {user.isGuest && <div className="chat-voice-status">
+                <button type="button" className="text-button" onClick={requestAccountForCheckout}>Log in to order</button>
+              </div>}
+              {(voice.listening || voice.feedback) && <div className="chat-voice-status">
+                <p role="status">{voice.settingUp ? "Setting up on-device dictation…" : voice.listening ? "Listening… Tap mic to stop" : voice.feedback}</p>
+                {voice.localAction && <button className="text-button" type="button" disabled={voice.settingUp} onClick={() => void voice.enableLocalDictation()}>
+                  {voice.localAction === "install" ? "Set up on-device dictation" : "Use on-device dictation"}
+                </button>}
+              </div>}
+              <form className="chat-form" onSubmit={(event) => { event.preventDefault(); void sendMessage(); }}>
+                <button className="icon-button" type="button" aria-label={voice.listening ? "Stop listening" : "Speak to Genie"}
+                  aria-pressed={voice.listening} onClick={voice.toggleListening} disabled={streaming || voice.settingUp}>
+                  {voice.listening ? <MicOff size={18} /> : <Mic size={18} />}
+                </button>
+                <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message Genie" placeholder="Ask Genie what’s good nearby…" />
+                <button type="submit" className="button primary" aria-label="Send message" disabled={streaming || !input.trim()}><Send size={18} /></button>
+              </form>
+            </div>
           </section>
       </ShopDialog>}
 
@@ -1345,7 +1424,8 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
 
       {!user.needsPreferenceSetup && (
         <button type="button" className="genie-launcher" aria-label="Ask Genie" aria-haspopup="dialog" aria-expanded={genieOpen} onClick={() => startChat()}>
-          <Sparkles size={18} aria-hidden="true" /><span className="genie-launcher-label">Ask Genie</span>
+          <span className="genie-launcher-mark" aria-hidden="true"><Sparkles size={18} /></span>
+          <span className="genie-launcher-label" aria-hidden="true">Ask Genie</span>
         </button>
       )}
 
@@ -1360,14 +1440,25 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
           </div>)}</div>
           <div className="delivery-address"><MapPin size={19} /><div><b>Delivery to {user.city}</b><p>{shippingLabel}</p></div></div>
           <div className="bill"><h3>Bill details</h3><dl><div><dt>Item subtotal</dt><dd>{orderMoney(pricing.subtotal)}</dd></div><div><dt>Delivery fee</dt><dd>{orderMoney(pricing.delivery_fee)}</dd></div><div><dt>Taxes</dt><dd>{orderMoney(pricing.taxes)}</dd></div><div><dt>To pay</dt><dd>{orderMoney(preview?.total ?? pricing.total)}</dd></div></dl></div>
-          {preview ? <><div className="checkout-ready"><CheckCircle2 size={18} /> Ready to place your order</div>
+          {user.isGuest ? <button type="button" className="button primary wide" onClick={requestAccountForCheckout}>Log in to checkout <ArrowRight size={17} /></button>
+            : preview ? <><div className="checkout-ready"><CheckCircle2 size={18} /> Ready to place your order</div>
             {preview.warnings.map((warning) => <p className="feedback" key={warning}>{warning}</p>)}
             {preview.requires_high_value_confirm && <label className="check-label"><input type="checkbox" checked={highValueChecked} onChange={(event) => setHighValueChecked(event.target.checked)} /> I confirm the total above ₹2,000</label>}
             <button type="button" className="button primary wide" disabled={preview.requires_high_value_confirm && !highValueChecked} onClick={() => void handleConfirmOrder()}>Place order <span>{orderMoney(preview.total)}</span></button>
           </> : <button type="button" className="button primary wide" onClick={() => void handlePreviewCheckout()}>Review order <ArrowRight size={17} /></button>}
         </> : <div className="empty-card cart-empty"><ShoppingBag /><h3>Your cart is empty</h3><p>Add something from a restaurant to get started.</p><button type="button" className="button primary" onClick={() => { setCartOpen(false); navigate("browse"); }}>Explore restaurants</button></div>}
         {statusNotice && <p role="status" className="feedback">{statusNotice}</p>}
-        <div className="group-shortcut"><Share2 size={19} /><div><b>Ordering together?</b>{groupCode ? <div><a href={"/group/" + groupCode} target="_blank" rel="noreferrer">Open shared order</a><button className="text-button" type="button" onClick={() => void syncGroupCart()}>Sync to cart</button></div> : <button className="text-button" type="button" onClick={() => void createGroupLink()}>Start a shared order</button>}</div></div>
+        <div className="group-shortcut"><Share2 size={19} /><div><b>Ordering together?</b>
+          {groupCode ? <>
+            <div className="group-invite-actions">
+              <button className="text-button" type="button" onClick={() => void copyGroupInvite()}>Copy invite link</button>
+              <a href={"/group/" + groupCode} target="_blank" rel="noreferrer">Open shared order</a>
+              <button className="text-button" type="button" disabled={groupPending} onClick={() => void syncGroupCart()}>{groupPending ? "Syncing…" : "Sync to cart"}</button>
+              <button className="text-button" type="button" disabled={groupPending} onClick={() => void createGroupLink()}>New group</button>
+            </div>
+            {manualInvite && <input className="group-invite-url" aria-label="Invite link" readOnly value={manualInvite} onFocus={(event) => event.currentTarget.select()} />}
+          </> : <button className="text-button" type="button" disabled={groupPending} onClick={() => void createGroupLink()}>{groupPending ? "Creating link…" : "Start a shared order"}</button>}
+        </div></div>
       </ShopDialog>}
 
       {locationOpen && <ShopDialog className="location-dialog" title="Choose delivery location" close={() => setLocationOpen(false)}>

@@ -97,10 +97,15 @@ export function restaurantCover(
     return cover;
   }
 
-  const candidates = [...labels]
+  const unique = [...labels]
     .filter(([key]) => isCoverSafeForProfile(key, diet, allergens))
     .flatMap(([key, dish]) => (COVER_POOL_BY_DISH[key] ?? []).filter((src) => !usedSrcs?.has(src))
       .map((src) => ({ dish, src })));
+  const candidates = unique.length > 0
+    ? unique
+    : [...labels]
+        .filter(([key]) => isCoverSafeForProfile(key, diet, allergens))
+        .flatMap(([key, dish]) => (COVER_POOL_BY_DISH[key] ?? []).map((src) => ({ dish, src })));
   if (!candidates.length) return;
   const seed = Number.parseInt(id.replace(/\D/g, ""), 10) || 0;
   const picked = candidates[seed % candidates.length];
@@ -110,14 +115,19 @@ export function restaurantCover(
 
 export function assignRestaurantCovers<
   T extends { id: string; cuisine: string; matching_dishes?: Array<{ name: string; veg_type?: string }> },
->(restaurants: T[], diet?: string, allergens: string[] = []): Map<string, { dish: string; src: string }> {
+>(restaurants: T[], diet?: string, allergens: string[] = [], activeQuery = ""): Map<string, { dish: string; src: string }> {
   const usedSrcs = new Set<string>();
   const resolved = new Map<string, { dish: string; src: string }>();
+  const preferMatched = Boolean(activeQuery.trim());
 
   // Reserve each restaurant's own signature photo first whenever it fits the user's diet and allergens
+  // (and matches the active dish search query if one is present).
   for (const restaurant of restaurants) {
     const cover = COVERS_BY_ID[restaurant.id];
-    if (cover && isCoverSafeForProfile(cover.dish, diet, allergens)) {
+    const matchesQuery = !preferMatched || !restaurant.matching_dishes?.length || restaurant.matching_dishes.some(
+      (dish) => baseDishName(dish.name).toLowerCase() === cover?.dish.toLowerCase(),
+    );
+    if (cover && matchesQuery && isCoverSafeForProfile(cover.dish, diet, allergens)) {
       usedSrcs.add(cover.src);
       resolved.set(restaurant.id, cover);
     }

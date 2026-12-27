@@ -2,10 +2,11 @@
 
 import { ArrowRight, MapPin, Search, Sparkles } from "lucide-react";
 import { useState } from "react";
+import { CITY_COORDS } from "@/lib/geo";
 import { Brand, FOOD_CATEGORIES, FoodImage } from "./FoodDesign";
 import SiteFooter from "./SiteFooter";
 
-export const DELIVERY_CITIES = ["Bengaluru", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune"];
+const DELIVERY_CITIES = Object.keys(CITY_COORDS);
 
 export function LandingPage({
   city, pending, error, onCity, onExplore, onGenie, onAuth,

@@ -269,7 +269,6 @@ export function getContextualMealBanner(
   const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
   const hour = new Date(istMs).getUTCHours();
   const normCity = normalizeCity(city);
-  const coastal = normCity === "Mumbai" || normCity === "Chennai";
   const allowSeafood =
     (!prefs?.diet || prefs.diet === "nonveg") &&
     !(prefs?.allergens ?? []).some((item) => /shellfish|seafood|prawn|crab|shrimp/i.test(item));
@@ -279,7 +278,7 @@ export function getContextualMealBanner(
       slot: "Morning Breakfast",
       headline: `Fresh morning picks in ${normCity}`,
       cuisines: ["South Indian", "Healthy"],
-      weatherNote: coastal ? "Warm & humid morning — light idli/dosa picks" : "Crisp morning — hot South Indian breakfast",
+      weatherNote: "Breakfast picks such as idli and dosa",
     };
   }
   if (hour >= 11 && hour < 16) {
@@ -287,7 +286,7 @@ export function getContextualMealBanner(
       slot: "Lunch Rush",
       headline: `Quick lunch bowls & biryanis in ${normCity}`,
       cuisines: ["Biryani", "North Indian", "Healthy"],
-      weatherNote: "Midday warmth — quick 25–35 min lunch combos",
+      weatherNote: "Lunch bowls, thalis and biryani",
     };
   }
   if (hour >= 16 && hour < 19) {
@@ -295,7 +294,7 @@ export function getContextualMealBanner(
       slot: "Evening Chai Time",
       headline: `Evening snacks & street food in ${normCity}`,
       cuisines: ["Street Food", "South Indian", "Desserts"],
-      weatherNote: coastal ? "Breezy evening — crispy chaat & snacks" : "Evening cravings — hot street food & chaat",
+      weatherNote: "Evening snacks and chaat",
     };
   }
   if (hour >= 19 && hour < 23) {
@@ -303,13 +302,13 @@ export function getContextualMealBanner(
       slot: "Dinner Time",
       headline: `Comforting dinners in ${normCity}`,
       cuisines: allowSeafood ? ["North Indian", "Biryani", "Chinese", "Seafood"] : ["North Indian", "Biryani", "Chinese"],
-      weatherNote: "Cooler evening — rich curries, biryani & Chinese",
+      weatherNote: "Dinner options such as curries, biryani and noodles",
     };
   }
   return {
     slot: "Late Night",
     headline: `Midnight desserts & quick bites in ${normCity}`,
     cuisines: ["Desserts", "Biryani", "Street Food"],
-    weatherNote: "Late night — sweet cravings & quick prep picks",
+    weatherNote: "Late-night quick bites and sweets",
   };
 }

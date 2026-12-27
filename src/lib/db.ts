@@ -1,4 +1,4 @@
-import { MongoClient, MongoServerError, type Db } from "mongodb";
+import { MongoClient, MongoServerError, type Db, type Document } from "mongodb";
 import restaurantsData from "@/data/restaurants.json";
 import dishesData from "@/data/dishes.json";
 import type {
@@ -54,6 +54,7 @@ const seedRestaurants = restaurantsData as Restaurant[];
 const seedDishes = dishesData as Dish[];
 
 const INITIAL_CART_TIMESTAMP = new Date(0).toISOString();
+const NO_ID = { projection: { _id: 0 } } as const;
 
 export function nextCartTimestamp(previous: string): string {
   return new Date(Math.max(Date.now(), Date.parse(previous) + 1)).toISOString();
@@ -316,91 +317,66 @@ class MongoTwiggyStore implements TwiggyStore {
     return this.seedPromise;
   }
 
-  async getAllRestaurants(): Promise<Restaurant[]> {
+  private async col<T extends Document>(name: string) {
     await this.ensureSeeded();
-    const db = await this.db();
-    return db.collection<Restaurant>("restaurants").find({}, { projection: { _id: 0 } }).toArray();
+    return (await this.db()).collection<T>(name);
+  }
+
+  async getAllRestaurants(): Promise<Restaurant[]> {
+    return (await this.col<Restaurant>("restaurants")).find({}, NO_ID).toArray();
   }
 
   async getRestaurantById(id: string): Promise<Restaurant | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<Restaurant>("restaurants")
-      .findOne({ id: id.trim().toUpperCase() }, { projection: { _id: 0 } });
+    return (await this.col<Restaurant>("restaurants")).findOne({ id: id.trim().toUpperCase() }, NO_ID);
   }
 
   async findRestaurantsByNameOrId(query: string, city?: string): Promise<Restaurant[]> {
-    await this.ensureSeeded();
-    const db = await this.db();
     const escaped = query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const filter: Record<string, unknown> = {
       $or: [{ id: query.trim().toUpperCase() }, { name: { $regex: escaped, $options: "i" } }],
     };
     if (city) filter.city = { $regex: `^${city.trim()}$`, $options: "i" };
-    return db.collection<Restaurant>("restaurants").find(filter, { projection: { _id: 0 } }).toArray();
+    return (await this.col<Restaurant>("restaurants")).find(filter, NO_ID).toArray();
   }
 
   async getDishesByRestaurant(restaurantId: string): Promise<Dish[]> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<Dish>("dishes")
-      .find({ restaurant_id: restaurantId.trim().toUpperCase() }, { projection: { _id: 0 } })
-      .toArray();
+    return (await this.col<Dish>("dishes")).find({ restaurant_id: restaurantId.trim().toUpperCase() }, NO_ID).toArray();
   }
 
   async getDishById(dishId: string): Promise<Dish | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<Dish>("dishes")
-      .findOne({ id: dishId.trim().toUpperCase() }, { projection: { _id: 0 } });
+    return (await this.col<Dish>("dishes")).findOne({ id: dishId.trim().toUpperCase() }, NO_ID);
   }
 
   async getAllDishes(): Promise<Dish[]> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db.collection<Dish>("dishes").find({}, { projection: { _id: 0 } }).toArray();
+    return (await this.col<Dish>("dishes")).find({}, NO_ID).toArray();
   }
 
   async createUser(user: UserProfile): Promise<void> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    await db.collection<UserProfile>("users").insertOne({
+    await (await this.col<UserProfile>("users")).insertOne({
       ...user,
       email: user.email.toLowerCase(),
     });
   }
 
   async getUserById(id: string): Promise<UserProfile | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db.collection<UserProfile>("users").findOne({ id }, { projection: { _id: 0 } });
+    return (await this.col<UserProfile>("users")).findOne({ id }, NO_ID);
   }
 
   async getUserByEmail(email: string): Promise<UserProfile | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<UserProfile>("users")
-      .findOne({ email: email.toLowerCase() }, { projection: { _id: 0 } });
+    return (await this.col<UserProfile>("users")).findOne({ email: email.toLowerCase() }, NO_ID);
   }
 
   async updateUser(id: string, patch: Partial<UserProfile>): Promise<UserProfile | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    const res = await db.collection<UserProfile>("users").findOneAndUpdate(
+    const res = await (await this.col<UserProfile>("users")).findOneAndUpdate(
       { id },
       { $set: { ...patch, updatedAt: new Date().toISOString() } },
-      { returnDocument: "after", projection: { _id: 0 } },
+      { returnDocument: "after", ...NO_ID },
     );
     return res ?? null;
   }
 
   async setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean> {
-    const db = await this.db();
-    const result = await db.collection<UserProfile>("users").updateOne({
+    const result = await (await this.col<UserProfile>("users")).updateOne({
       id, passwordHash: { $type: "string" },
       $or: [
         { passwordReset: { $exists: false } },
@@ -411,15 +387,13 @@ class MongoTwiggyStore implements TwiggyStore {
   }
 
   async clearPasswordReset(id: string, tokenHash: string): Promise<void> {
-    const db = await this.db();
-    await db.collection<UserProfile>("users").updateOne(
+    await (await this.col<UserProfile>("users")).updateOne(
       { id, "passwordReset.tokenHash": tokenHash }, { $unset: { passwordReset: "" } },
     );
   }
 
   async consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean> {
-    const db = await this.db();
-    const result = await db.collection<UserProfile>("users").updateOne({
+    const result = await (await this.col<UserProfile>("users")).updateOne({
       id, "passwordReset.tokenHash": tokenHash, "passwordReset.expiresAt": { $gt: now },
     }, {
       $set: { passwordHash, updatedAt: new Date(now).toISOString() },
@@ -430,17 +404,13 @@ class MongoTwiggyStore implements TwiggyStore {
   }
 
   async getCart(userId: string): Promise<Cart> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    const doc = await db.collection<Cart>("carts").findOne({ user_id: userId }, { projection: { _id: 0 } });
+    const doc = await (await this.col<Cart>("carts")).findOne({ user_id: userId }, NO_ID);
     return doc ?? emptyCart(userId);
   }
 
   async saveCart(cart: Cart, expectedUpdatedAt: string): Promise<boolean> {
-    await this.ensureSeeded();
-    const db = await this.db();
     try {
-      const result = await db.collection<Cart>("carts").updateOne(
+      const result = await (await this.col<Cart>("carts")).updateOne(
         { user_id: cart.user_id, updated_at: expectedUpdatedAt },
         { $set: cart },
         { upsert: expectedUpdatedAt === INITIAL_CART_TIMESTAMP },
@@ -465,32 +435,23 @@ class MongoTwiggyStore implements TwiggyStore {
   }
 
   async createConfirmation(conf: OrderConfirmation): Promise<void> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    await db.collection<OrderConfirmation>("confirmations").insertOne({ ...conf });
+    await (await this.col<OrderConfirmation>("confirmations")).insertOne({ ...conf });
   }
 
   async getConfirmation(confirmationId: string): Promise<OrderConfirmation | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<OrderConfirmation>("confirmations")
-      .findOne({ confirmation_id: confirmationId }, { projection: { _id: 0 } });
+    return (await this.col<OrderConfirmation>("confirmations")).findOne({ confirmation_id: confirmationId }, NO_ID);
   }
 
   async markConfirmationUsed(confirmationId: string): Promise<void> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    await db
-      .collection<OrderConfirmation>("confirmations")
-      .updateOne({ confirmation_id: confirmationId }, { $set: { used: true } });
+    await (await this.col<OrderConfirmation>("confirmations")).updateOne(
+      { confirmation_id: confirmationId },
+      { $set: { used: true } },
+    );
   }
 
   async createOrder(order: OrderRecord): Promise<boolean> {
-    await this.ensureSeeded();
-    const db = await this.db();
     try {
-      await db.collection<OrderRecord>("orders").insertOne({ ...order });
+      await (await this.col<OrderRecord>("orders")).insertOne({ ...order });
       return true;
     } catch (error) {
       if (error instanceof MongoServerError && error.code === 11000) return false;
@@ -499,56 +460,41 @@ class MongoTwiggyStore implements TwiggyStore {
   }
 
   async getOrder(orderId: string): Promise<OrderRecord | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db.collection<OrderRecord>("orders").findOne({ order_id: orderId }, { projection: { _id: 0 } });
+    return (await this.col<OrderRecord>("orders")).findOne({ order_id: orderId }, NO_ID);
   }
 
   async listOrdersByUser(userId: string): Promise<OrderRecord[]> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<OrderRecord>("orders")
-      .find({ user_id: userId }, { projection: { _id: 0 } })
+    return (await this.col<OrderRecord>("orders"))
+      .find({ user_id: userId }, NO_ID)
       .sort({ created_at: -1 })
       .toArray();
   }
 
   async updateOrder(orderId: string, patch: Partial<OrderRecord>, expected?: OrderState): Promise<OrderRecord | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    const res = await db.collection<OrderRecord>("orders").findOneAndUpdate(
+    const res = await (await this.col<OrderRecord>("orders")).findOneAndUpdate(
       {
         order_id: orderId,
         ...(expected ? { status: expected.status, manual_stage_offset: expected.manual_stage_offset } : {}),
       },
       { $set: { ...patch, updated_at: new Date().toISOString() } },
-      { returnDocument: "after", projection: { _id: 0 } },
+      { returnDocument: "after", ...NO_ID },
     );
     return res ?? null;
   }
 
   async createGroupOrder(group: GroupOrderSession): Promise<void> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    await db.collection<GroupOrderSession>("group_orders").insertOne({ ...group });
+    await (await this.col<GroupOrderSession>("group_orders")).insertOne({ ...group });
   }
 
   async getGroupOrder(code: string): Promise<GroupOrderSession | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    return db
-      .collection<GroupOrderSession>("group_orders")
-      .findOne({ code: code.toUpperCase() }, { projection: { _id: 0 } });
+    return (await this.col<GroupOrderSession>("group_orders")).findOne({ code: code.toUpperCase() }, NO_ID);
   }
 
   async updateGroupOrder(code: string, patch: Partial<GroupOrderSession>, expectedSize: number): Promise<GroupOrderSession | null> {
-    await this.ensureSeeded();
-    const db = await this.db();
-    const res = await db.collection<GroupOrderSession>("group_orders").findOneAndUpdate(
+    const res = await (await this.col<GroupOrderSession>("group_orders")).findOneAndUpdate(
       { code: code.toUpperCase(), items: { $size: expectedSize } },
       { $set: { ...patch, updated_at: new Date().toISOString() } },
-      { returnDocument: "after", projection: { _id: 0 } },
+      { returnDocument: "after", ...NO_ID },
     );
     return res ?? null;
   }

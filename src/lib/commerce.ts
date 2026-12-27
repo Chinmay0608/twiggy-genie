@@ -561,7 +561,14 @@ async function revalidateCartSafety(store: TwiggyStore, user: UserProfile, cart:
   return restaurant;
 }
 
+function requireCheckoutAccount(user: UserProfile) {
+  if (!user.passwordHash) {
+    throw new CommerceError("ACCOUNT_REQUIRED", "Log in or create an account to place an order.", 403);
+  }
+}
+
 export async function previewOrder(store: TwiggyStore, user: UserProfile, source?: "chat") {
+  requireCheckoutAccount(user);
   const cart = await store.getCart(user.id);
   const restaurant = await revalidateCartSafety(store, user, cart);
 
@@ -631,6 +638,7 @@ export async function validateOrderConfirmation(
   user: UserProfile,
   confirmationId: string,
 ) {
+  requireCheckoutAccount(user);
   const conf = await store.getConfirmation(confirmationId.trim());
   if (!conf || conf.user_id !== user.id) {
     throw new CommerceError(

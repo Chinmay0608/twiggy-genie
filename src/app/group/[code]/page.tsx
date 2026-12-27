@@ -22,24 +22,44 @@ export default function GroupOrderPage() {
   const [notice, setNotice] = useState("");
   const [pendingDish, setPendingDish] = useState<string | null>(null);
 
-  async function load() {
-    try {
-      const res = await fetch("/api/group/" + encodeURIComponent(code) + "?menu");
-      if (!res.ok) {
-        setError("Group order not found.");
-        return;
-      }
-      const data = await res.json();
-      setGroup(data.group);
-      setDishes(data.dishes ?? []);
-    } catch {
-      setError("Could not load the group cart. Refresh to try again.");
-    }
-  }
-
   useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const controller = new AbortController();
+    const endpoint = "/api/group/" + encodeURIComponent(code);
+    let menuRestaurant: string | null | undefined;
+    let loading = false;
+    async function refresh() {
+      if (loading) return;
+      loading = true;
+      try {
+        const res = await fetch(endpoint + (menuRestaurant === undefined ? "?menu" : ""), {
+          cache: "no-store", signal: controller.signal,
+        });
+        if (!res.ok) {
+          if (res.status === 404) setError("Group order not found.");
+          else if (menuRestaurant === undefined) setError("Could not load the group cart. Retrying…");
+          return;
+        }
+        let data = await res.json() as { group: GroupOrderSession; dishes?: DishOption[] };
+        if (!data.dishes && data.group.restaurant_id !== menuRestaurant) {
+          const menu = await fetch(endpoint + "?menu", { cache: "no-store", signal: controller.signal });
+          if (menu.ok) data = await menu.json();
+        }
+        if (controller.signal.aborted) return;
+        if (data.dishes) {
+          menuRestaurant = data.group.restaurant_id;
+          setDishes(data.dishes);
+        }
+        setError("");
+        setGroup((current) => current?.code === code && current.items.length > data.group.items.length ? current : data.group);
+      } catch {
+        if (!controller.signal.aborted && menuRestaurant === undefined) setError("Could not load the group cart. Retrying…");
+      } finally {
+        loading = false;
+      }
+    }
+    void refresh();
+    const interval = window.setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+    return () => { controller.abort(); window.clearInterval(interval); };
   }, [code]);
 
   async function addItem(dishId: string) {
@@ -57,7 +77,7 @@ export default function GroupOrderPage() {
         setNotice(data.error || "This dish could not be added.");
         return;
       }
-      setGroup(data.group);
+      setGroup((current) => current && current.items.length > data.group.items.length ? current : data.group);
       setNotice("Added to the shared cart.");
     } catch {
       setNotice("Could not add the dish. Try again.");

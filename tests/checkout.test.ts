@@ -6,7 +6,7 @@ import { createEvalOrSignupUser } from "@/lib/request-auth";
 
 async function orderFixture(quantity = 1) {
   const store = createMemoryStoreForTest();
-  const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+  const { user } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "veg", city: "Bengaluru" });
   const search = await searchRestaurants(store, user, { open_only: true });
   const dish = search.restaurants[0].matching_dishes[0];
   await addToCart(store, user, { dish_id: dish.id, quantity });

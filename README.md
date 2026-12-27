@@ -17,8 +17,8 @@ npm run dev                  # http://localhost:3000 (auto-seeds 120 restaurants
 
 ### Test Logins & Getting a Test Token (`/api/eval/token`)
 
-* **UI Guest & Account Access:** Click **Browse restaurants** / **Explore** on the home page (or click **Log in → Continue as guest**) to start a guest session immediately in an incognito window, or sign up with any email and password.
-* **Programmatic / Automated Test Token:**
+* **UI Guest & Account Access:** Click **Browse restaurants** / **Explore** on the home page (or click **Log in → Continue as guest**) to start a guest session immediately in an incognito window, or sign up with an email and password. Guests can browse and build a cart. Checkout requires an account.
+* **Guest test token for browsing, cart tools, and recommendations:**
 
 ```bash
 curl -X POST http://localhost:3000/api/eval/token \
@@ -27,10 +27,12 @@ curl -X POST http://localhost:3000/api/eval/token \
 # Returns: { "token": "tg_...", "user": { ... } }
 ```
 
+For end-to-end ordering, sign up in the app and use the bearer token returned by `POST /api/auth/login` with your account email and password.
+
 ### Connecting an External MCP Client (`Claude Desktop`, `Cursor`, `MCP Inspector`)
 
 * **Endpoint:** `POST https://<your-deployment-domain>/mcp` (or `http://localhost:3000/mcp`)
-* **Auth Header:** `Authorization: Bearer <token-from-eval-or-login>`
+* **Auth Header:** `Authorization: Bearer <token-from-login-for-checkout>`
 * **MCP Tools Exposed (8):**
   1. `search_restaurants`
   2. `get_menu`
@@ -69,7 +71,7 @@ curl -X POST http://localhost:3000/api/eval/token \
 | **G1 Tool Trace** | Done | Expandable MCP tool-call trace cards with arguments, pass/blocked status, and latency |
 | **G2 Preference Memory** | Done | User order history updates favorite cuisines, restaurants, and recent dishes in MongoDB |
 | **G3 Live Order SSE** | Done | `GET /api/orders/[id]/stream` pushes real-time status changes directly into the chat |
-| **Bonus Features** | Done | GPS **"Locate me"** (`/api/location/reverse`) + neighbourhood quick-picks, Hinglish comprehension, Shareable Group Order links (`/group/[code]`), City/diet-filtered dish picker, Menu dish sorting |
+| **Bonus Features** | Done | GPS **"Locate me"** (`/api/location/reverse`) + neighbourhood quick-picks, browser dictation and spoken Genie replies, Hinglish ordering, shareable Group Orders (`/group/[code]`), Ask Genie suggestions based on IST and [city-level Open-Meteo weather](https://open-meteo.com/), city/diet-filtered dish picker, and menu dish sorting |
 
 ---
 

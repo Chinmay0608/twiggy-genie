@@ -1,9 +1,29 @@
 import crypto from "node:crypto";
+import { NextResponse } from "next/server";
 import { extractBearerOrCookieToken, hashPassword, signToken, verifyToken } from "./auth";
-import type { TwiggyStore } from "./db";
+import { CommerceError } from "./commerce";
+import { getStore, type TwiggyStore } from "./db";
 import { defaultCoordsForCity, normalizeCity } from "./geo";
 import { normalizeAllergenList, normalizeDiet } from "./guardrails";
 import type { DietType, UserAddress, UserProfile } from "./types";
+
+export function jsonError(err: unknown, fallback = "Internal server error", logPrefix = "[api]") {
+  if (err instanceof CommerceError) {
+    return NextResponse.json({ error: err.message, code: err.code, ...err.details }, { status: err.status });
+  }
+  console.error(`${logPrefix} error:`, err);
+  return NextResponse.json({ error: fallback }, { status: 500 });
+}
+
+export async function withAuth(
+  req: Request,
+  handler: (ctx: { user: UserProfile; store: TwiggyStore }) => Promise<Response>,
+): Promise<Response> {
+  const store = getStore();
+  const user = await authenticateRequest(req, store);
+  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  return handler({ user, store });
+}
 
 export async function authenticateRequest(
   req: Request,
@@ -18,7 +38,7 @@ export async function authenticateRequest(
 }
 
 export function publicUserView(user: UserProfile) {
-  const profile = { ...user };
+  const profile = { ...user, isGuest: !user.passwordHash };
   delete profile.passwordHash;
   delete profile.passwordReset;
   delete profile.sessionVersion;

@@ -21,6 +21,7 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
   it("blocks ordering from closed restaurants (R013)", async () => {
     const store = createMemoryStoreForTest();
     const { user } = await createEvalOrSignupUser(store, {
+      password: "fixture-password",
       diet: "nonveg",
       allergens: [],
       city: "Bengaluru",
@@ -36,6 +37,7 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
   it("blocks allergens (shellfish, peanut, egg alias normalization) in addToCart & filters getMenu", async () => {
     const store = createMemoryStoreForTest();
     const { user } = await createEvalOrSignupUser(store, {
+      password: "fixture-password",
       diet: "nonveg",
       allergens: ["Peanuts", "shellfish"],
       city: "Chennai",
@@ -63,18 +65,18 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
     const eggDish = allDishes.find((d) => openSet.has(d.restaurant_id) && d.veg_type === "egg")!;
     const nonVegDish = allDishes.find((d) => openSet.has(d.restaurant_id) && d.veg_type === "nonveg")!;
 
-    const { user: jainUser } = await createEvalOrSignupUser(store, { diet: "jain", city: "Mumbai" });
+    const { user: jainUser } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "jain", city: "Mumbai" });
     await expect(addToCart(store, jainUser, { dish_id: nonJainVeg.id })).rejects.toMatchObject({
       code: "DIET_VIOLATION",
     });
 
-    const { user: vegUser } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    const { user: vegUser } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "veg", city: "Bengaluru" });
     await expect(addToCart(store, vegUser, { dish_id: eggDish.id })).rejects.toMatchObject({
       code: "DIET_VIOLATION",
     });
 
     const eggRestaurant = (await store.getRestaurantById(eggDish.restaurant_id))!;
-    const { user: eggUser } = await createEvalOrSignupUser(store, { diet: "eggetarian", city: eggRestaurant.city });
+    const { user: eggUser } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "eggetarian", city: eggRestaurant.city });
     await expect(addToCart(store, eggUser, { dish_id: nonVegDish.id })).rejects.toMatchObject({
       code: "DIET_VIOLATION",
     });
@@ -94,8 +96,8 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
 
   it("enforces preview_order confirmation_id, user isolation, cart hash binding, and >₹2,000 confirmation", async () => {
     const store = createMemoryStoreForTest();
-    const { user: userA } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", budget: 400 });
-    const { user: userB } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", budget: 400 });
+    const { user: userA } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "veg", city: "Bengaluru", budget: 400 });
+    const { user: userB } = await createEvalOrSignupUser(store, { password: "fixture-password", diet: "veg", city: "Bengaluru", budget: 400 });
 
     const search = await searchRestaurants(store, userA, { city: "Bengaluru", open_only: true });
     const rest = search.restaurants[0];
@@ -159,6 +161,7 @@ describe("Twiggy Genie code-level guardrails & MCP server", () => {
   it("exposes all 8 required MCP tools over real MCP Client + WebStandardStreamableHTTPServerTransport", async () => {
     const store = createMemoryStoreForTest();
     const { user } = await createEvalOrSignupUser(store, {
+      password: "fixture-password",
       diet: "veg",
       allergens: ["peanut"],
       city: "Bengaluru",

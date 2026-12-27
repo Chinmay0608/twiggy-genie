@@ -5,10 +5,16 @@ import { AlertTriangle, CheckCircle2, Clock, MapPin, ShoppingBag } from "lucide-
 import { parseGenieReply } from "@/lib/format-genie-message";
 import type { ToolTraceEvent } from "@/lib/types";
 
-function renderInlineBold(text: string): React.ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g).map((part, index) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("*") && part.endsWith("*") && part.length > 2) {
+      return <em key={index}>{part.slice(1, -1)}</em>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={index}>{part.slice(1, -1)}</code>;
     }
     return <React.Fragment key={index}>{part}</React.Fragment>;
   });
@@ -151,27 +157,44 @@ export default function GenieMessageContent({
           )}
         </div>
       ) : (
-        <div className="genie-structured-body">
+        <div className="genie-structured-body space-y-2">
           {parsed.blocks.map((block, index) => {
+            if (block.type === "heading") return <h3 className="genie-response-heading" key={index}>{renderInlineMarkdown(block.text)}</h3>;
+            if (block.type === "table") {
+              return (
+                <div className="genie-table-region" role="region" aria-label="Genie results table" tabIndex={0} key={index}>
+                  <table className="genie-table">
+                    <thead><tr>{block.headers.map((header, column) => (
+                      <th key={column} scope="col" data-align={block.alignments[column]}>{renderInlineMarkdown(header)}</th>
+                    ))}</tr></thead>
+                    <tbody>{block.rows.map((row, rowIndex) => (
+                      <tr key={rowIndex}>{row.map((cell, column) => (
+                        <td key={column} data-align={block.alignments[column]}>{renderInlineMarkdown(cell)}</td>
+                      ))}</tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              );
+            }
             if (block.type === "ordered_list") {
               return (
-                <ol key={index} className="genie-list">
+                <ol key={index} className="genie-list list-decimal pl-4 space-y-1">
                   {block.items.map((item, itemIdx) => (
-                    <li key={itemIdx}>{renderInlineBold(item)}</li>
+                    <li key={itemIdx}>{renderInlineMarkdown(item)}</li>
                   ))}
                 </ol>
               );
             }
             if (block.type === "bullet_list") {
               return (
-                <ul key={index} className="genie-list">
+                <ul key={index} className="genie-list list-disc pl-4 space-y-1">
                   {block.items.map((item, itemIdx) => (
-                    <li key={itemIdx}>{renderInlineBold(item)}</li>
+                    <li key={itemIdx}>{renderInlineMarkdown(item)}</li>
                   ))}
                 </ul>
               );
             }
-            return <p key={index}>{renderInlineBold(block.text)}</p>;
+            return <p key={index}>{renderInlineMarkdown(block.text)}</p>;
           })}
         </div>
       )}

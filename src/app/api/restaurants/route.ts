@@ -1,17 +1,9 @@
 import { NextResponse } from "next/server";
-import { CommerceError, searchRestaurants } from "@/lib/commerce";
+import { searchRestaurants } from "@/lib/commerce";
 import { getStore } from "@/lib/db";
 import { defaultCoordsForCity, normalizeCity } from "@/lib/geo";
-import { authenticateRequest } from "@/lib/request-auth";
+import { authenticateRequest, jsonError } from "@/lib/request-auth";
 import type { UserProfile } from "@/lib/types";
-
-function errorResponse(err: unknown) {
-  if (err instanceof CommerceError) {
-    return NextResponse.json({ error: err.message, code: err.code, ...err.details }, { status: err.status });
-  }
-  console.error("[api/restaurants] error:", err);
-  return NextResponse.json({ error: "Internal server error" }, { status: 500 });
-}
 
 export async function GET(req: Request) {
   try {
@@ -67,6 +59,6 @@ export async function GET(req: Request) {
 
     return NextResponse.json(data);
   } catch (err) {
-    return errorResponse(err);
+    return jsonError(err, "Internal server error", "[api/restaurants]");
   }
 }

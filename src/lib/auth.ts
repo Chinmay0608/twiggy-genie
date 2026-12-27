@@ -32,26 +32,11 @@ interface TokenPayload {
   version?: number;
 }
 
-function base64UrlEncode(input: string | Buffer): string {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/g, "");
-}
-
-function base64UrlDecode(input: string): string {
-  const padded = input + "=".repeat((4 - (input.length % 4)) % 4);
-  return Buffer.from(padded.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
-}
-
 export function signToken(userId: string, version = 0, ttlSeconds = SESSION_TTL_SECONDS): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: TokenPayload = { sub: userId, iat: now, exp: now + ttlSeconds, version };
-  const encoded = base64UrlEncode(JSON.stringify(payload));
-  const sig = base64UrlEncode(
-    crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest(),
-  );
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
   return `tg_${encoded}.${sig}`;
 }
 
@@ -62,15 +47,13 @@ export function verifyToken(token: string): TokenPayload | null {
   if (dotIdx <= 0) return null;
   const encoded = body.slice(0, dotIdx);
   const providedSig = body.slice(dotIdx + 1);
-  const expectedSig = base64UrlEncode(
-    crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest(),
-  );
+  const expectedSig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
   const a = Buffer.from(providedSig);
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
 
   try {
-    const payload = JSON.parse(base64UrlDecode(encoded)) as TokenPayload;
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as TokenPayload;
     if (!payload.sub || typeof payload.exp !== "number") return null;
     if (payload.exp < Math.floor(Date.now() / 1000)) return null;
     return payload;

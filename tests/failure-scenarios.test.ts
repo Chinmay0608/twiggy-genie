@@ -1,5 +1,10 @@
+import { randomUUID } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { GET as viewCart, PATCH as updateCart, POST as addCart } from "@/app/api/cart/route";
+import { POST as signup } from "@/app/api/auth/signup/route";
+import { POST as login } from "@/app/api/auth/login/route";
 import { POST as chat } from "@/app/api/chat/route";
 import { POST as issueToken } from "@/app/api/eval/token/route";
 import { POST as createGroup } from "@/app/api/group/route";
@@ -13,6 +18,7 @@ import { POST as mcp } from "@/app/mcp/route";
 import { addToCart, cancelOrder, placeOrder as place, previewOrder, searchRestaurants } from "@/lib/commerce";
 import { runGenieTurn } from "@/lib/agent";
 import { createMemoryStoreForTest, getStore } from "@/lib/db";
+import { createTwiggyMcpServer } from "@/lib/mcp-tools";
 import { createEvalOrSignupUser } from "@/lib/request-auth";
 import { advanceOrderStageManually, syncOrderLifecycle } from "@/lib/simulator";
 
@@ -26,11 +32,9 @@ function request(path: string, method = "GET", token?: string, body?: unknown) {
 }
 
 async function testUser(diet = "nonveg") {
-  const response = await issueToken(request("/api/eval/token", "POST", undefined, {
-    diet, allergens: [], city: "Chennai", budget: 500,
-  }));
-  expect(response.status).toBe(201);
-  return response.json() as Promise<{ token: string; user: { id: string } }>;
+  return createEvalOrSignupUser(getStore(), {
+    password: "fixture-password", diet, city: "Chennai", budget: 500,
+  });
 }
 
 async function testMenu() {
@@ -72,6 +76,70 @@ describe("API failure and recovery cases", () => {
       method: "POST", headers: { "Content-Type": "application/json" }, body: "{",
     });
     expect((await issueToken(malformed)).status).toBe(400);
+  });
+
+  it("lets a guest build a cart but requires an account for checkout across API, Genie, and MCP", async () => {
+    const store = getStore();
+    const { food } = await testMenu();
+    const guestResponse = await issueToken(request("/api/eval/token", "POST", undefined, {
+      diet: "nonveg", city: "Chennai",
+    }));
+    const guest = await guestResponse.json();
+    expect(guest.user.isGuest).toBe(true);
+    expect((await addCart(request("/api/cart", "POST", guest.token, { dish_id: food.id }))).status).toBe(200);
+
+    const checkout = await preview(request("/api/orders/preview", "POST", guest.token));
+    expect(checkout.status).toBe(403);
+    expect(await checkout.json()).toMatchObject({ code: "ACCOUNT_REQUIRED" });
+
+    const credentials = { email: randomUUID() + "@example.test", password: "fixture-password" };
+    const signupResponse = await signup(request("/api/auth/signup", "POST", undefined, {
+      ...credentials, name: "Checkout tester", diet: "nonveg", city: "Chennai",
+    }));
+    expect(signupResponse.status).toBe(201);
+    const signedIn = await (await login(request("/api/auth/login", "POST", undefined, credentials))).json();
+    expect(signedIn.user).toMatchObject({ isGuest: false });
+    expect(signedIn.user).not.toHaveProperty("passwordHash");
+    expect(await (await viewCart(request("/api/cart", "GET", signedIn.token))).json()).toMatchObject({ cart: { items: [] } });
+    expect((await addCart(request("/api/cart", "POST", signedIn.token, { dish_id: food.id }))).status).toBe(200);
+    const confirmationResponse = await preview(request("/api/orders/preview", "POST", signedIn.token));
+    expect(confirmationResponse.status).toBe(200);
+    const { confirmation_id } = await confirmationResponse.json();
+
+    const direct = await placeOrder(request("/api/orders", "POST", guest.token, { confirmation_id }));
+    expect(direct.status).toBe(403);
+    expect(await direct.json()).toMatchObject({ code: "ACCOUNT_REQUIRED" });
+
+    const guestProfile = (await store.getUserById(guest.user.id))!;
+    const server = createTwiggyMcpServer(store, guestProfile);
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "guest-checkout-test", version: "1.0.0" });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      for (const [name, args] of [["preview_order", {}], ["place_order", { confirmation_id }]] as const) {
+        const result = await client.callTool({ name, arguments: args });
+        expect(result.isError).toBe(true);
+        expect(result.content).toEqual([expect.objectContaining({
+          text: expect.stringContaining("ACCOUNT_REQUIRED"),
+        })]);
+      }
+    } finally {
+      await client.close();
+      await server.close();
+    }
+
+    const geniePreview = await runGenieTurn({
+      store, user: guestProfile, messages: [{ role: "user", content: "Checkout" }], preferredProvider: "fallback",
+    });
+    expect(geniePreview.reply).toMatch(/log in or create an account/i);
+    expect(geniePreview.checkout_id).toBeUndefined();
+    const genieConfirmation = await runGenieTurn({
+      store, user: guestProfile, messages: [{ role: "user", content: "yes" }], checkoutId: confirmation_id, preferredProvider: "fallback",
+    });
+    expect(genieConfirmation.reply).toMatch(/log in or create an account/i);
+    expect(await store.listOrdersByUser(guest.user.id)).toEqual([]);
+
+    expect((await placeOrder(request("/api/orders", "POST", signedIn.token, { confirmation_id }))).status).toBe(201);
   });
 
   it.each([0, -1, 1.5, 51])("rejects invalid add quantity %s", async (quantity) => {
@@ -202,7 +270,7 @@ describe("shared checkout failure cases", () => {
 describe("simulator recovery and concurrency", () => {
   async function orderFixture() {
     const store = createMemoryStoreForTest();
-    const { user } = await createEvalOrSignupUser(store, { city: "Bengaluru", diet: "veg" });
+    const { user } = await createEvalOrSignupUser(store, { password: "fixture-password", city: "Bengaluru", diet: "veg" });
     const search = await searchRestaurants(store, user, { open_only: true });
     await addToCart(store, user, { dish_id: search.restaurants[0].matching_dishes[0].id });
     const order = await place(store, user, await previewOrder(store, user));
