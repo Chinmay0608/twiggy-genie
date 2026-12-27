@@ -280,7 +280,7 @@ export function createTwiggyMcpServer(store: TwiggyStore, user: UserProfile): Mc
     },
     async () => {
       try {
-        return wrapResult(await previewOrder(store, user));
+        return wrapResult(await previewOrder(store, user, "mcp"));
       } catch (err) {
         return wrapError(err);
       }
@@ -298,7 +298,7 @@ export function createTwiggyMcpServer(store: TwiggyStore, user: UserProfile): Mc
     },
     async (args) => {
       try {
-        const order = await placeOrder(store, user, args);
+        const order = await placeOrder(store, user, args, "mcp");
         return wrapResult({ order });
       } catch (err) {
         return wrapError(err);
@@ -353,42 +353,10 @@ function cleanToolArgs(rawArgs: Record<string, unknown>): Record<string, unknown
   return cleaned;
 }
 
-function zodFieldToSchema(schema: z.ZodTypeAny): { schema: Record<string, unknown>; optional: boolean } {
-  let cur: z.ZodTypeAny = schema;
-  let optional = false;
-  let description = cur.description;
-  while (cur instanceof z.ZodOptional || cur instanceof z.ZodDefault || cur instanceof z.ZodEffects) {
-    description ??= cur.description;
-    if (cur instanceof z.ZodOptional || cur instanceof z.ZodDefault) optional = true;
-    cur = cur instanceof z.ZodEffects ? cur.innerType() : cur._def.innerType;
-    description ??= cur.description;
-  }
-  const out: Record<string, unknown> = {};
-  if (cur instanceof z.ZodString) out.type = "string";
-  else if (cur instanceof z.ZodBoolean) out.type = "boolean";
-  else if (cur instanceof z.ZodNumber) {
-    const checks = (cur._def as { checks?: Array<{ kind: string }> }).checks ?? [];
-    out.type = checks.some((c) => c.kind === "int") ? "integer" : "number";
-  } else {
-    out.type = "string";
-  }
-  if (description) out.description = description;
-  return { schema: out, optional };
-}
-
-/**
- * Converts a Zod input shape into a flat JSON Schema object without `$schema` or `anyOf`
- * for LLM tool declarations.
- */
 export function zodShapeToJsonSchema(shape: z.ZodRawShape): Record<string, unknown> {
-  const properties: Record<string, unknown> = {};
-  const required: string[] = [];
-  for (const [key, field] of Object.entries(shape)) {
-    const { schema, optional } = zodFieldToSchema(field);
-    properties[key] = schema;
-    if (!optional) required.push(key);
-  }
-  return { type: "object", properties, ...(required.length > 0 ? { required } : {}) };
+  const parameters = z.toJSONSchema(z.object(shape), { io: "input" });
+  delete parameters.$schema;
+  return parameters;
 }
 
 // Direct executor used by the Genie web agent (plus update_cart_item helper for multi-turn swaps)

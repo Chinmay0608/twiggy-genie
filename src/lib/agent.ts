@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, type Content, type Part } from "@google/genai";
 import Groq from "groq-sdk";
 import { calculatePricing, CommerceError, validateOrderConfirmation, type MenuDishView, type previewOrder, type viewCart } from "./commerce";
 import { getContextualMealBanner } from "./geo";
@@ -94,6 +94,13 @@ const AGENT_TOOL_SPECS: ToolSpec[] = [
 const CART_CHANGES = ["add_to_cart", "update_cart_quantity"];
 const FOOD_ORDER = /\b(?:food|meals?|dish(?:es)?|dinner|lunch|breakfast|biryani|dosa|idli|paneer|chicken|prawn|rice|noodles|chaat|dessert|pizza|burger|curry|thali|vada|veg|vegetarian|jain|chinese)\b/i;
 const MEAL_SUGGESTION = /\b(?:hungry|starving|something to eat|what (?:should|can) (?:i|we) eat)\b/i;
+const MEAL_CONTEXT = /\b(?:lunch|dinner|breakfast|meals?)\b/i;
+const DESSERT_REQUEST = /\b(?:desserts?|sweets?|gulab jamun|rasmalai|brownies?|chikki|custard)\b/i;
+
+function wantsSavoryMeal(text: string) {
+  return (MEAL_SUGGESTION.test(text) || MEAL_CONTEXT.test(text)) && !DESSERT_REQUEST.test(text);
+}
+
 const QUESTION_START = /^(?:(?:hey|hi|genie)[,!\s]+)?(?:is|are|am|was|were|do|does|did|will|would|can|could|should|how|what|which|where|when|why|who|any|show|suggest|recommend|compare|tell|find|help)\b/i;
 const CART_REQUEST = /^(?:(?:hey|hi|genie|please)[,!\s]+)*(?:(?:(?:can|could|would|will) (?:you|u)|please|i(?: would|['’]d) like (?:you )?to)\s+)?(?:add|order|get me|bring me|put|include|swap|replace|remove|drop|change|update|make it|double|increase|decrease|set)\b/i;
 
@@ -272,12 +279,14 @@ For an order for several people, choose about one main item per person unless as
 8. Make each reply easy to scan. Answer simple questions directly, use short Markdown headings and bullets for longer answers, and use a Markdown pipe table with a header row and separator for comparisons or whenever the user asks for a table. For recommendations with multiple choices, use columns for Dish, Restaurant, Total and ETA when available. Keep restaurant and dish names distinct, preserve exact ₹ prices and ETAs, and say whether totals include delivery and tax. Write for the customer in plain language. Use one short sentence such as “Prices include tax and delivery.” Explain fee calculations only when asked. Keep internal terms such as “system-calculated” and escaped Markdown markers out of replies. State missing information plainly. Use only catalogue-verified dishes. After add_to_cart or update_cart_quantity succeeds, do not call view_cart; use the returned cart and pricing directly because the checkout preview is added automatically.`;
 }
 
+const BUDGET_AMOUNT = /\b(?:under|below|within|up to|budget(?:\s+(?:of|is))?)\s*[:=]?\s*(?:inr|rs\.?|₹)?\s*(\d[\d,]*)(?![\d,]|\s*(?:min|minute|hour|people|persons?))/i;
+
 function requestedMaxTotal(messages: ChatTurnMessage[]) {
   const last = messages.at(-1)?.content ?? "";
   const isCartEdit = /\b(?:make it|change|swap|replace|remove|double)\b/i.test(last);
   const turns = isCartEdit ? messages.filter((message) => message.role === "user").reverse() : [{ content: last }];
   for (const turn of turns) {
-    const price = /\b(?:under|below|within|up to|budget(?:\s+(?:of|is))?)\s*[:=]?\s*(?:inr|rs\.?|₹)?\s*(\d[\d,]*)(?![\d,]|\s*(?:min|minute|hour|people|persons?))/i.exec(turn.content);
+    const price = BUDGET_AMOUNT.exec(turn.content);
     const currencyBudget = /(?:₹|\binr\b|\brs\.?)\s*(\d[\d,]*)\s+(?:total\s+)?budget\b/i.exec(turn.content);
     const amount = price?.[1] ?? currencyBudget?.[1];
     const total = amount === undefined ? undefined : Number(amount.replace(/,/g, ""));
@@ -387,7 +396,7 @@ type TurnContext = {
 async function callPolicyTool(
   context: TurnContext,
   traces: ToolTraceEvent[],
-  tool: "view_cart" | "preview_order" | "place_order" | "search_restaurants",
+  tool: "view_cart" | "preview_order" | "place_order" | "search_restaurants" | "get_menu",
   args: Record<string, unknown> = {},
   searchQuantity?: number,
 ) {
@@ -431,6 +440,39 @@ async function suggestForConditions(context: TurnContext, useWeather: boolean, q
   return {
     provider, model, traces, estimated_cost_usd: 0,
     reply: picks.length ? formatDishRecommendations(meal.headline, picks, { intro, table: quantity > 1 }) : "I couldn’t find an open restaurant with a dish that fits your preferences and budget right now.",
+  };
+}
+
+async function suggestUsual(context: TurnContext): Promise<TurnOutcome> {
+  const traces: ToolTraceEvent[] = [];
+  for (const id of context.user.preferences.recent_dish_ids.slice(0, 5)) {
+    const dish = await context.store.getDishById(id);
+    if (!dish) continue;
+    const result = await callPolicyTool(context, traces, "get_menu", {
+      restaurant_id: dish.restaurant_id, query: dish.name,
+    });
+    if (!result.ok) continue;
+    const menu = result.data as { restaurant: { name: string; is_open: boolean }; safe_dishes: MenuDishView[] };
+    const match = menu.safe_dishes.find((item) => item.id === id);
+    if (!menu.restaurant.is_open || !match) continue;
+    const provider = "order-history";
+    const model = "catalogue-and-order-history";
+    context.onEvent?.({ type: "meta", provider, model });
+    return {
+      provider, model, traces, estimated_cost_usd: 0,
+      reply: formatDishRecommendations("From your order history", [{
+        dish: match.name, restaurant: menu.restaurant.name,
+        total: calculatePricing(match.price, 1).total, eta: match.eta_minutes,
+      }]),
+    };
+  }
+
+  const today = await suggestForConditions(context, false, 1);
+  return {
+    ...today, traces: [...traces, ...today.traces],
+    reply: (context.user.preferences.recent_dish_ids.length
+      ? "I couldn’t find your usual within your current preferences and budget."
+      : "You don’t have a past order yet.") + "\n\n" + today.reply,
   };
 }
 
@@ -676,11 +718,15 @@ async function runWithGemini(params: {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) throw new Error("GEMINI_API_KEY missing");
 
-  const model = process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash";
+  const candidates = [...new Set([
+    process.env.GEMINI_MODEL?.trim(),
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+  ].filter((value): value is string => Boolean(value)))];
   const ai = new GoogleGenAI({ apiKey });
-  params.onEvent?.({ type: "meta", provider: "gemini", model });
+  let model: string | undefined;
 
-  const contents: Array<{ role: "user" | "model"; parts: Array<Record<string, unknown>> }> =
+  const contents: Content[] =
     buildConversationWindow(params.messages).map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: m.content }],
@@ -702,16 +748,32 @@ async function runWithGemini(params: {
     if (Date.now() > turnDeadline) {
       throw new Error("Gemini turn deadline exceeded");
     }
-    const response = await ai.models.generateContent({
-      model,
+    const generate = (candidate: string) => ai.models.generateContent({
+      model: candidate,
       contents,
       config: {
         systemInstruction: buildSystemPrompt(params.user, params.cart, params.availableTools.some(({ name }) => name === "add_to_cart"), params.maxTotal),
         tools: [{ functionDeclarations }],
         temperature: 0.2,
-        abortSignal: AbortSignal.timeout(10_000),
+        abortSignal: AbortSignal.timeout(Math.max(1, Math.min(10_000, turnDeadline - Date.now()))),
       },
     });
+    let response: Awaited<ReturnType<typeof generate>> | undefined;
+    let unavailable: unknown;
+    for (const candidate of model ? [model] : candidates) {
+      if (Date.now() >= turnDeadline) break;
+      try {
+        response = await generate(candidate);
+        if (!model) params.onEvent?.({ type: "meta", provider: "gemini", model: candidate });
+        model = candidate;
+        break;
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (model || status && status !== 404 && status !== 429 && status < 500) throw err;
+        unavailable = err;
+      }
+    }
+    if (!response) throw unavailable ?? new Error("Gemini turn deadline exceeded");
 
     promptTokens += response.usageMetadata?.promptTokenCount ?? 0;
     completionTokens += response.usageMetadata?.candidatesTokenCount ?? 0;
@@ -720,10 +782,10 @@ async function runWithGemini(params: {
     if (calls && calls.length > 0) {
       contents.push({
         role: "model",
-        parts: calls.map((fc) => ({ functionCall: { name: fc.name, args: fc.args ?? {} } })),
+        parts: response.candidates?.[0]?.content?.parts ?? calls.map((fc) => ({ functionCall: fc })),
       });
 
-      const responseParts: Array<Record<string, unknown>> = [];
+      const responseParts: Part[] = [];
       for (const fc of calls) {
         const exec = await invokeAgentToolCall({
           store: params.store,
@@ -738,6 +800,7 @@ async function runWithGemini(params: {
 
         responseParts.push({
           functionResponse: {
+            ...(fc.id ? { id: fc.id } : {}),
             name: fc.name ?? "",
             response: { result: JSON.parse(modelToolResult(exec.data) ?? "null") },
           },
@@ -756,7 +819,7 @@ async function runWithGemini(params: {
     reply: finalReply || "I checked the menu for your dietary preferences — tell me which dish you'd like to add!",
     traces,
     provider: "gemini",
-    model,
+    model: model ?? candidates[0],
     estimated_cost_usd: estimateUsdCost("gemini", promptTokens, completionTokens),
   };
 }
@@ -815,21 +878,19 @@ function catalogueRecommendation(text: string, outcome: TurnOutcome, maxTotal?: 
     }
     return [];
   }).filter(({ restaurant, dish }) =>
-    restaurant.is_open && (!dishQuery || dish.name.toLowerCase().includes(dishQuery)) &&
+    restaurant.is_open && (!wantsSavoryMeal(text) || restaurant.cuisine !== "Desserts") && (!dishQuery || dish.name.toLowerCase().includes(dishQuery)) &&
       (maxTotal === undefined || calculatePricing(dish.price * quantity, 1).total <= maxTotal),
   );
-  const option = /\b(?:lunch|dinner|meal)\b/i.test(text)
-    ? choices.find(({ restaurant }) => restaurant.cuisine !== "Desserts")
-    : choices[0];
-  if (!option) return;
+  if (!choices.length) return;
+  if (!DESSERT_REQUEST.test(text)) {
+    choices.sort((a, b) => Number(a.restaurant.cuisine === "Desserts") - Number(b.restaurant.cuisine === "Desserts"));
+  }
   const reply = outcome.reply.toLowerCase();
-  const needsTable = /\b(?:table|compare|comparison)\b/i.test(text);
-  if (choices.some(({ dish }) => reply.includes(dish.name.toLowerCase())) &&
-    !/\b(?:couldn[’']t find|no matching|none fit|no suitable)\b/i.test(reply) &&
-    (!needsTable || parseStructuredBlocks(outcome.reply).some((block) => block.type === "table"))) return;
-  const selected = needsTable
-    ? [...new Map([option, ...choices].map((choice) => [choice.dish.id, choice])).values()].slice(0, 3)
-    : [option];
+  const mentioned = choices.filter(({ dish }) => reply.includes(dish.name.toLowerCase()));
+  const needsTable = /\b(?:table|compare|comparison)\b/i.test(text) ||
+    parseStructuredBlocks(outcome.reply).some((block) => block.type === "table");
+  const selected = [...new Map((mentioned.length ? mentioned : choices)
+    .map((choice) => [choice.dish.name + "|" + choice.restaurant.name, choice])).values()].slice(0, needsTable ? 3 : 1);
   return formatDishRecommendations(needsTable ? "Compare matching dishes" : "A dish that fits your preferences", selected.map(({ dish, restaurant }) => ({
     dish: (quantity > 1 ? quantity + " × " : "") + dish.name,
     restaurant: restaurant.name, total: calculatePricing(dish.price * quantity, 1).total, eta: dish.eta_minutes,
@@ -982,7 +1043,8 @@ async function runDeterministicFallback(params: {
 
   const maxTotal = params.maxTotal;
   const eta = /(?:in|within|under)\s*(\d+)\s*(?:min|minute)/i.exec(text);
-  const qty = /\b(\d+)\s+(?:[a-z]+\s+){0,2}(?:biryanis?|dosas?|idlis?|paneer|curr(?:y|ies)|rice|vadas?)\b/i.exec(text);
+  const quantityText = text.replace(BUDGET_AMOUNT, "").replace(/(?:₹|\binr\b|\brs\.?)\s*\d[\d,]*/gi, "");
+  const qty = /\b(\d+)\s+(?:[a-z]+\s+){0,2}(?:biryanis?|dosas?|idlis?|paneer|curr(?:y|ies)|rice|vadas?)\b/i.exec(quantityText);
   const quantity = qty ? Number(qty[1]) : partySize(text) ?? 1;
   if (quantity < 1 || quantity > 50) return reply("How many would you like? I can add 1 to 50 of a dish.");
 
@@ -999,7 +1061,7 @@ async function runDeterministicFallback(params: {
   const cuisine = cuisines.find(([pattern]) => pattern.test(text))?.[1];
   const restaurantRef = requestedRestaurant(text);
   const dishQuery = requestedDish(text);
-  const mealSuggested = params.action === "read" && MEAL_SUGGESTION.test(text);
+  const mealSuggested = params.action === "read" && wantsSavoryMeal(text);
   const maxSpice = /\b(?:light|mild|less spicy|not spicy)\b/i.test(text) ? 2 : undefined;
   const filters = {
     query: dishQuery,
@@ -1018,9 +1080,10 @@ async function runDeterministicFallback(params: {
   if (restaurantRef) {
     const result = await call("get_menu", { restaurant_id: restaurantRef, ...filters }, quantity);
     if (!result.ok) return reply(toolError(result.data));
-    const menu = result.data as { restaurant: { name: string; is_open: boolean }; safe_dishes: MenuDishView[] };
+    const menu = result.data as { restaurant: { name: string; cuisine: string; is_open: boolean }; safe_dishes: MenuDishView[] };
     if (!menu.restaurant.is_open) return reply(menu.restaurant.name + " is closed. Would you like another restaurant?");
-    choices = menu.safe_dishes.map((dish) => ({ dish, restaurant: menu.restaurant.name }));
+    choices = mealSuggested && !dishQuery && menu.restaurant.cuisine === "Desserts"
+      ? [] : menu.safe_dishes.map((dish) => ({ dish, restaurant: menu.restaurant.name }));
   } else {
     const result = await call("search_restaurants", { ...filters, cuisine, open_only: true, limit: 40 }, quantity);
     if (!result.ok) return reply(toolError(result.data));
@@ -1137,6 +1200,10 @@ export async function runGenieTurn(params: {
     }
   }
 
+  if (!outcome && action === "read" && /\b(?:my|our) usual\b|\btoday['’]s top pick\b/i.test(text)) {
+    outcome = await suggestUsual(orderingContext);
+  }
+
   if (!outcome) {
     const weather = /\b(?:weather|rain(?:ing|y)?|cold day|hot day)\b/i.test(text);
     const conditions = /\b(?:right now|time of day|this (?:morning|afternoon|evening)|tonight)\b/i.test(text);
@@ -1166,9 +1233,9 @@ export async function runGenieTurn(params: {
   const groupRecommendation = action === "read" && (requestedParty ?? 1) > 1 &&
     FOOD_ORDER.test(text) && !/\b(?:cart|my order|these|that|this)\b/i.test(text);
   const mealRecommendation = action === "read" &&
-    (MEAL_SUGGESTION.test(text) || (/\bbiryani$/.test(requestedDish(text) ?? "") &&
+    (wantsSavoryMeal(text) || (/\bbiryani$/.test(requestedDish(text) ?? "") &&
       /\b(?:recommend|suggest|find|show|compare|can (?:i|we) get)\b/i.test(text))) &&
-    !/\b(?:cart|my order)\b/i.test(text);
+    !/\b(?:cart|my order|(?:this|that|our) (?:dish|meal|order|dosa)|(?:with|alongside) (?:this|that|it))\b/i.test(text);
   if (!outcome && mealRecommendation) {
     outcome = await runDeterministicFallback({ ...orderingContext, provider: "meal-picker" });
   }

@@ -32,17 +32,15 @@ interface TokenPayload {
   version?: number;
 }
 
-export function signToken(userId: string, version = 0, ttlSeconds = SESSION_TTL_SECONDS): string {
-  const now = Math.floor(Date.now() / 1000);
-  const payload: TokenPayload = { sub: userId, iat: now, exp: now + ttlSeconds, version };
+function signHmacToken(prefix: string, payload: TokenPayload): string {
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const sig = crypto.createHmac("sha256", getAuthSecret()).update(encoded).digest("base64url");
-  return `tg_${encoded}.${sig}`;
+  return `${prefix}${encoded}.${sig}`;
 }
 
-export function verifyToken(token: string): TokenPayload | null {
-  if (!token || !token.startsWith("tg_")) return null;
-  const body = token.slice(3);
+function verifyHmacToken(prefix: string, token: string): TokenPayload | null {
+  if (!token || !token.startsWith(prefix)) return null;
+  const body = token.slice(prefix.length);
   const dotIdx = body.indexOf(".");
   if (dotIdx <= 0) return null;
   const encoded = body.slice(0, dotIdx);
@@ -60,6 +58,15 @@ export function verifyToken(token: string): TokenPayload | null {
   } catch {
     return null;
   }
+}
+
+export function signToken(userId: string, version = 0, ttlSeconds = SESSION_TTL_SECONDS): string {
+  const now = Math.floor(Date.now() / 1000);
+  return signHmacToken("tg_", { sub: userId, iat: now, exp: now + ttlSeconds, version });
+}
+
+export function verifyToken(token: string): TokenPayload | null {
+  return verifyHmacToken("tg_", token);
 }
 
 export function extractBearerOrCookieToken(req: Request): string | null {

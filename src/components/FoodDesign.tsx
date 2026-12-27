@@ -198,6 +198,48 @@ export function ShopDialog({ title, close, className = "", children, headerActio
 }
 
 
+import { FREE_DELIVERY_MIN_SUBTOTAL, STANDARD_DELIVERY_FEE } from "@/lib/pricing";
+
+export { FREE_DELIVERY_MIN_SUBTOTAL, STANDARD_DELIVERY_FEE };
+
+export function DeliveryFeeRows({
+  subtotal,
+  deliveryFee,
+  label = "Delivery fee",
+}: {
+  subtotal: number;
+  deliveryFee: number;
+  label?: string;
+}) {
+  const free = subtotal >= FREE_DELIVERY_MIN_SUBTOTAL && deliveryFee === 0;
+  if (!free) {
+    return (
+      <div>
+        <dt>{label}</dt>
+        <dd>{orderMoney(deliveryFee)}</dd>
+      </div>
+    );
+  }
+  const comparator = subtotal > FREE_DELIVERY_MIN_SUBTOTAL ? ">" : "≥";
+  return (
+    <>
+      <div>
+        <dt>{label}</dt>
+        <dd className="bill-threshold-badge">
+          {orderMoney(subtotal)} {comparator} {orderMoney(FREE_DELIVERY_MIN_SUBTOTAL)}
+        </dd>
+      </div>
+      <div className="bill-savings-row">
+        <dt>Free delivery · Saved {orderMoney(STANDARD_DELIVERY_FEE)}</dt>
+        <dd>
+          <del>{orderMoney(STANDARD_DELIVERY_FEE)}</del>
+          <strong>{orderMoney(0)}</strong>
+        </dd>
+      </div>
+    </>
+  );
+}
+
 export function PasswordField({
   value, onChange, label = "Password", autoComplete = "current-password", minLength,
 }: {

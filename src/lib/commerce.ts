@@ -1,4 +1,12 @@
 import crypto from "node:crypto";
+import { calculatePricing } from "./pricing";
+export {
+  calculatePricing,
+  FREE_DELIVERY_MIN_SUBTOTAL,
+  STANDARD_DELIVERY_FEE,
+  TAX_RATE,
+  type OrderPricing,
+} from "./pricing";
 import { computeCartHash } from "./auth";
 import { nextCartTimestamp, type TwiggyStore } from "./db";
 import { computeDeliveryEta, normalizeCity } from "./geo";
@@ -54,20 +62,6 @@ export interface SearchRestaurantsParams {
 
 export interface MenuDishView extends Dish {
   eta_minutes: number;
-}
-
-export function calculatePricing(subtotal: number, itemCount: number) {
-  if (itemCount === 0) {
-    return { subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 };
-  }
-  const delivery_fee = subtotal >= 399 ? 0 : 29;
-  const taxes = Math.round(subtotal * 0.05);
-  return {
-    subtotal,
-    delivery_fee,
-    taxes,
-    total: subtotal + delivery_fee + taxes,
-  };
 }
 
 export async function searchRestaurants(
@@ -561,14 +555,14 @@ async function revalidateCartSafety(store: TwiggyStore, user: UserProfile, cart:
   return restaurant;
 }
 
-function requireCheckoutAccount(user: UserProfile) {
-  if (!user.passwordHash) {
+function requireCheckoutAccount(user: UserProfile, source?: "chat" | "mcp") {
+  if (!user.passwordHash && !(source === "mcp" && user.isMcpEvaluator)) {
     throw new CommerceError("ACCOUNT_REQUIRED", "Log in or create an account to place an order.", 403);
   }
 }
 
-export async function previewOrder(store: TwiggyStore, user: UserProfile, source?: "chat") {
-  requireCheckoutAccount(user);
+export async function previewOrder(store: TwiggyStore, user: UserProfile, source?: "chat" | "mcp") {
+  requireCheckoutAccount(user, source);
   const cart = await store.getCart(user.id);
   const restaurant = await revalidateCartSafety(store, user, cart);
 
@@ -637,8 +631,9 @@ export async function validateOrderConfirmation(
   store: TwiggyStore,
   user: UserProfile,
   confirmationId: string,
+  source?: "mcp",
 ) {
-  requireCheckoutAccount(user);
+  requireCheckoutAccount(user, source);
   const conf = await store.getConfirmation(confirmationId.trim());
   if (!conf || conf.user_id !== user.id) {
     throw new CommerceError(
@@ -692,6 +687,7 @@ export async function placeOrder(
     confirmation_id: string;
     confirm_high_value?: boolean;
   },
+  source?: "mcp",
 ): Promise<OrderRecord> {
   if (!params.confirmation_id || typeof params.confirmation_id !== "string") {
     throw new CommerceError(
@@ -701,7 +697,7 @@ export async function placeOrder(
     );
   }
 
-  const { conf, cart, restaurant } = await validateOrderConfirmation(store, user, params.confirmation_id);
+  const { conf, cart, restaurant } = await validateOrderConfirmation(store, user, params.confirmation_id, source);
 
   // HARD GUARDRAIL (M5): orders > ₹2,000 require explicit second confirmation in code
   if (conf.total > HIGH_VALUE_THRESHOLD_INR && !params.confirm_high_value) {

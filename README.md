@@ -1,11 +1,13 @@
 # Twiggy Genie — Order Food from Any AI Assistant over MCP
 
 **India AI Open · Round 2 (AI Engineer · Build)**  
-A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployable in one click to **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-2.5-flash`) fallback.
+A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployable in one click to **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-3.1-flash-lite`) fallback.
 
 ---
 
 ## Quick Start (Local)
+
+Use Node.js 24 for local development and deployment. The MongoDB driver requires Node.js 22.24 or later.
 
 ```bash
 npm install
@@ -15,10 +17,10 @@ npm run dev                  # http://localhost:3000 (auto-seeds 120 restaurants
 
 > **MongoDB Atlas Note:** Ensure `0.0.0.0/0` is added under **MongoDB Atlas → Network Access** so both local development and Vercel serverless functions can connect. When `MONGODB_URI` is unset (e.g. unit tests or offline evaluation), the storage layer automatically runs against an in-memory store seeded from `src/data/*.json`. When `MONGODB_URI` is configured, the database auto-seeds idempotently on first access (or manually via `npm run seed`).
 
-### Test Logins & Getting a Test Token (`/api/eval/token`)
+### Guest Access and the Round 2 MCP Test Token
 
 * **UI Guest & Account Access:** Click **Browse restaurants** / **Explore** on the home page (or click **Log in → Continue as guest**) to start a guest session immediately in an incognito window, or sign up with an email and password. Guests can browse and build a cart. Checkout requires an account.
-* **Guest test token for browsing, cart tools, and recommendations:**
+* **Round 2 evaluator token for simulated MCP orders:**
 
 ```bash
 curl -X POST http://localhost:3000/api/eval/token \
@@ -27,12 +29,12 @@ curl -X POST http://localhost:3000/api/eval/token \
 # Returns: { "token": "tg_...", "user": { ... } }
 ```
 
-For end-to-end ordering, sign up in the app and use the bearer token returned by `POST /api/auth/login` with your account email and password.
+Use this token as a bearer token on `/mcp` for evaluation. It belongs to a fresh test user with its own cart and simulated orders. Storefront guest sessions use `POST /api/auth/guest`. Use `POST /api/auth/login` with your account email and password for normal checkout.
 
 ### Connecting an External MCP Client (`Claude Desktop`, `Cursor`, `MCP Inspector`)
 
 * **Endpoint:** `POST https://<your-deployment-domain>/mcp` (or `http://localhost:3000/mcp`)
-* **Auth Header:** `Authorization: Bearer <token-from-login-for-checkout>`
+* **Auth Header:** `Authorization: Bearer <eval-token-or-account-login-token>`
 * **MCP Tools Exposed (8):**
   1. `search_restaurants`
   2. `get_menu`
@@ -54,7 +56,7 @@ For end-to-end ordering, sign up in the app and use the bearer token returned by
 | `AUTH_SECRET` | Random secret used to HMAC-sign session & MCP Bearer tokens |
 | `GROQ_API_KEY` | Primary tool-calling LLM key (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) |
 | `GROQ_MODEL` | Optional Groq model override (defaults to `openai/gpt-oss-20b` with fallback) |
-| `GEMINI_API_KEY` | Fallback tool-calling LLM key (`gemini-2.5-flash`) |
+| `GEMINI_API_KEY` | Fallback tool-calling LLM key (`gemini-3.1-flash-lite`) |
 
 ---
 
@@ -86,7 +88,7 @@ Evaluated across all **40 intents** in `src/data/intents.json`:
 
 The offline run uses the shipped dataset and the same commerce and checkout code as the app. It checks cart contents and totals with fees, follows up with explicit confirmation on ordering cases, and reports task failures separately from constraint violations. Latency is in-process.
 
-The six failed intents requested exact results unavailable in the seeded catalog or within the stated budget:
+The six exact-match failures below remain in the score. The app preserves the supplied catalog and returns a safe refusal when none of the requested items qualify:
 
 - #5: No paneer biryani in Pune. A separate regression test exercises the high-value checkout with a seeded dish.
 - #6: The injected-restaurant request references “Spice House 7”, a name absent from the seed. A separate test checks sanitization on the supplied restaurant R023.
@@ -119,10 +121,8 @@ Per Round 2 rules, AI assistance was used during engineering and documented tran
 
 ### Account recovery
 
-Set the following environment variables to enable email delivery for **Forgot password?**:
+New accounts receive **3 one-time recovery codes** at sign-up (140 bits of cryptographic randomness per code). Only cryptographic hashes are stored on the account record; plaintext codes are shown once so the user can copy or download them.
 
-- Set **NEXT_PUBLIC_APP_URL** to the deployed HTTPS origin or a local loopback URL for testing.
-- Set **RESEND_API_KEY** to a Resend sending key.
-- Set **PASSWORD_RESET_FROM_EMAIL** to an address on the verified sending domain.
-
-Reset links expire after 30 minutes, are usable once, and changing a password invalidates the account’s previous sessions. New web accounts save delivery details and food preferences in a short setup step after sign-up.
+- Reset a forgotten password from **Forgot password?** or `/reset-password` using the account email, one unused recovery code, and a new password. Each reset atomically consumes that code and revokes all existing sessions while leaving unused codes valid.
+- Signed-in users (including existing accounts created before recovery codes) can generate a fresh set of 3 codes at any time in **Account & preferences** after confirming their current password, which invalidates any previous codes.
+- Persistent per-account and per-IP rate limiting protects password reset attempts (`rate_limits` collection in MongoDB). New web accounts save delivery details and food preferences right after saving their recovery codes.

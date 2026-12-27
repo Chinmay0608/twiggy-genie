@@ -7,10 +7,25 @@ import type {
   GroupOrderSession,
   OrderConfirmation,
   OrderRecord,
-  PasswordReset,
   Restaurant,
   UserProfile,
 } from "./types";
+
+export interface RateLimitRule {
+  key: string;
+  maxAttempts: number;
+}
+
+export type RateLimitResult =
+  | { allowed: true }
+  | { allowed: false; retryAfterSec: number };
+
+interface RateLimitRecord {
+  key: string;
+  count: number;
+  resetAt: number;
+  expiresAt: Date;
+}
 
 type OrderState = Pick<OrderRecord, "status" | "manual_stage_offset">;
 
@@ -28,9 +43,18 @@ export interface TwiggyStore {
   getUserByEmail(email: string): Promise<UserProfile | null>;
   updateUser(id: string, patch: Partial<UserProfile>): Promise<UserProfile | null>;
 
-  setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean>;
-  clearPasswordReset(id: string, tokenHash: string): Promise<void>;
-  consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean>;
+  replaceRecoveryCodes(userId: string, recoveryCodeHashes: string[], now?: number): Promise<boolean>;
+  consumeRecoveryCodeAndResetPassword(
+    email: string,
+    codeHash: string,
+    passwordHash: string,
+    now: number,
+  ): Promise<{ ok: true; userId: string } | { ok: false }>;
+  checkAndRecordRecoveryAttempts(
+    limits: RateLimitRule[],
+    windowMs: number,
+    now: number,
+  ): Promise<RateLimitResult>;
 
   getCart(userId: string): Promise<Cart>;
   saveCart(cart: Cart, expectedUpdatedAt: string): Promise<boolean>;
@@ -48,6 +72,7 @@ export interface TwiggyStore {
   createGroupOrder(group: GroupOrderSession): Promise<void>;
   getGroupOrder(code: string): Promise<GroupOrderSession | null>;
   updateGroupOrder(code: string, patch: Partial<GroupOrderSession>, expectedSize: number): Promise<GroupOrderSession | null>;
+  deleteGroupOrder(code: string, hostUserId: string): Promise<boolean>;
 }
 
 const seedRestaurants = restaurantsData as Restaurant[];
@@ -80,6 +105,7 @@ class MemoryTwiggyStore implements TwiggyStore {
   private confirmations = new Map<string, OrderConfirmation>();
   private orders = new Map<string, OrderRecord>();
   private groups = new Map<string, GroupOrderSession>();
+  private rateLimits = new Map<string, { count: number; resetAt: number }>();
 
   async ensureSeeded(): Promise<void> {}
 
@@ -141,26 +167,54 @@ class MemoryTwiggyStore implements TwiggyStore {
     return structuredClone(updated);
   }
 
-  async setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean> {
-    const user = this.users.get(id);
-    if (!user?.passwordHash || (user.passwordReset && user.passwordReset.requestedAt > cooldownCutoff)) return false;
-    user.passwordReset = structuredClone(reset);
+  async replaceRecoveryCodes(userId: string, recoveryCodeHashes: string[], now = Date.now()): Promise<boolean> {
+    const user = this.users.get(userId);
+    if (!user?.passwordHash) return false;
+    user.recoveryCodeHashes = [...recoveryCodeHashes];
+    user.updatedAt = new Date(now).toISOString();
     return true;
   }
 
-  async clearPasswordReset(id: string, tokenHash: string): Promise<void> {
+  async consumeRecoveryCodeAndResetPassword(
+    email: string,
+    codeHash: string,
+    passwordHash: string,
+    now: number,
+  ): Promise<{ ok: true; userId: string } | { ok: false }> {
+    const id = this.emails.get(email.toLowerCase());
+    if (!id) return { ok: false };
     const user = this.users.get(id);
-    if (user?.passwordReset?.tokenHash === tokenHash) delete user.passwordReset;
-  }
-
-  async consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean> {
-    const user = this.users.get(id);
-    if (!user?.passwordReset || user.passwordReset.expiresAt <= now || user.passwordReset.tokenHash !== tokenHash) return false;
-    delete user.passwordReset;
+    if (!user?.passwordHash || !Array.isArray(user.recoveryCodeHashes)) return { ok: false };
+    const index = user.recoveryCodeHashes.indexOf(codeHash);
+    if (index === -1) return { ok: false };
+    user.recoveryCodeHashes = user.recoveryCodeHashes.filter((_, i) => i !== index);
     user.passwordHash = passwordHash;
     user.sessionVersion = (user.sessionVersion ?? 0) + 1;
     user.updatedAt = new Date(now).toISOString();
-    return true;
+    return { ok: true, userId: user.id };
+  }
+
+  async checkAndRecordRecoveryAttempts(
+    limits: RateLimitRule[],
+    windowMs: number,
+    now: number,
+  ): Promise<RateLimitResult> {
+    for (const { key, maxAttempts } of limits) {
+      const existing = this.rateLimits.get(key);
+      if (!existing || existing.resetAt <= now) {
+        const entry = { count: 1, resetAt: now + windowMs };
+        this.rateLimits.set(key, entry);
+        if (entry.count > maxAttempts) {
+          return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+        }
+      } else {
+        existing.count += 1;
+        if (existing.count > maxAttempts) {
+          return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+        }
+      }
+    }
+    return { allowed: true };
   }
 
   async getCart(userId: string): Promise<Cart> {
@@ -249,6 +303,13 @@ class MemoryTwiggyStore implements TwiggyStore {
     this.groups.set(code.toUpperCase(), updated);
     return structuredClone(updated);
   }
+
+  async deleteGroupOrder(code: string, hostUserId: string): Promise<boolean> {
+    const key = code.toUpperCase();
+    const existing = this.groups.get(key);
+    if (!existing || existing.host_user_id !== hostUserId) return false;
+    return this.groups.delete(key);
+  }
 }
 
 class MongoTwiggyStore implements TwiggyStore {
@@ -308,6 +369,8 @@ class MongoTwiggyStore implements TwiggyStore {
           db.collection("orders").createIndex({ order_id: 1 }, { unique: true }),
           db.collection("orders").createIndex({ user_id: 1, created_at: -1 }),
           db.collection("group_orders").createIndex({ code: 1 }, { unique: true }),
+          db.collection("rate_limits").createIndex({ key: 1 }, { unique: true }),
+          db.collection("rate_limits").createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
         ]);
       })().catch((err) => {
         this.seedPromise = null;
@@ -375,32 +438,73 @@ class MongoTwiggyStore implements TwiggyStore {
     return res ?? null;
   }
 
-  async setPasswordReset(id: string, reset: PasswordReset, cooldownCutoff: number): Promise<boolean> {
-    const result = await (await this.col<UserProfile>("users")).updateOne({
-      id, passwordHash: { $type: "string" },
-      $or: [
-        { passwordReset: { $exists: false } },
-        { "passwordReset.requestedAt": { $lte: cooldownCutoff } },
-      ],
-    }, { $set: { passwordReset: reset } });
-    return result.modifiedCount === 1;
-  }
-
-  async clearPasswordReset(id: string, tokenHash: string): Promise<void> {
-    await (await this.col<UserProfile>("users")).updateOne(
-      { id, "passwordReset.tokenHash": tokenHash }, { $unset: { passwordReset: "" } },
+  async replaceRecoveryCodes(userId: string, recoveryCodeHashes: string[], now = Date.now()): Promise<boolean> {
+    const result = await (await this.col<UserProfile>("users")).updateOne(
+      { id: userId, passwordHash: { $type: "string" } },
+      { $set: { recoveryCodeHashes: [...recoveryCodeHashes], updatedAt: new Date(now).toISOString() } },
     );
+    return result.matchedCount === 1;
   }
 
-  async consumePasswordReset(id: string, tokenHash: string, passwordHash: string, now: number): Promise<boolean> {
-    const result = await (await this.col<UserProfile>("users")).updateOne({
-      id, "passwordReset.tokenHash": tokenHash, "passwordReset.expiresAt": { $gt: now },
-    }, {
-      $set: { passwordHash, updatedAt: new Date(now).toISOString() },
-      $unset: { passwordReset: "" },
-      $inc: { sessionVersion: 1 },
-    });
-    return result.modifiedCount === 1;
+  async consumeRecoveryCodeAndResetPassword(
+    email: string,
+    codeHash: string,
+    passwordHash: string,
+    now: number,
+  ): Promise<{ ok: true; userId: string } | { ok: false }> {
+    const doc = await (await this.col<UserProfile>("users")).findOneAndUpdate(
+      {
+        email: email.toLowerCase(),
+        passwordHash: { $type: "string" },
+        recoveryCodeHashes: codeHash,
+      },
+      {
+        $pull: { recoveryCodeHashes: codeHash },
+        $set: { passwordHash, updatedAt: new Date(now).toISOString() },
+        $inc: { sessionVersion: 1 },
+      },
+      { returnDocument: "after", ...NO_ID },
+    );
+    if (!doc) return { ok: false };
+    return { ok: true, userId: doc.id };
+  }
+
+  async checkAndRecordRecoveryAttempts(
+    limits: RateLimitRule[],
+    windowMs: number,
+    now: number,
+  ): Promise<RateLimitResult> {
+    const rateCol = await this.col<RateLimitRecord>("rate_limits");
+    for (const { key, maxAttempts } of limits) {
+      let record: RateLimitRecord | null = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await rateCol.updateOne(
+          { key, resetAt: { $lte: now } },
+          { $set: { count: 0, resetAt: now + windowMs, expiresAt: new Date(now + windowMs) } },
+        );
+        try {
+          record = await rateCol.findOneAndUpdate(
+            { key },
+            {
+              $inc: { count: 1 },
+              $setOnInsert: { resetAt: now + windowMs, expiresAt: new Date(now + windowMs) },
+            },
+            { upsert: true, returnDocument: "after", ...NO_ID },
+          );
+        } catch (error) {
+          if (error instanceof MongoServerError && error.code === 11000) continue;
+          throw error;
+        }
+        if (record && record.resetAt > now) break;
+      }
+      if (record && record.count > maxAttempts) {
+        return {
+          allowed: false,
+          retryAfterSec: Math.max(1, Math.ceil((record.resetAt - now) / 1000)),
+        };
+      }
+    }
+    return { allowed: true };
   }
 
   async getCart(userId: string): Promise<Cart> {
@@ -497,6 +601,14 @@ class MongoTwiggyStore implements TwiggyStore {
       { returnDocument: "after", ...NO_ID },
     );
     return res ?? null;
+  }
+
+  async deleteGroupOrder(code: string, hostUserId: string): Promise<boolean> {
+    const res = await (await this.col<GroupOrderSession>("group_orders")).deleteOne({
+      code: code.toUpperCase(),
+      host_user_id: hostUserId,
+    });
+    return res.deletedCount > 0;
   }
 }
 

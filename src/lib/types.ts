@@ -60,18 +60,12 @@ export interface UserPreferences {
   preferred_spice_max?: number;
 }
 
-export interface PasswordReset {
-  tokenHash: string;
-  expiresAt: number;
-  requestedAt: number;
-}
-
 export interface UserProfile {
   id: string;
   email: string;
   name: string;
   passwordHash?: string;
-  passwordReset?: PasswordReset;
+  recoveryCodeHashes?: string[];
   sessionVersion?: number;
   diet: DietType;
   allergens: string[];
@@ -80,6 +74,7 @@ export interface UserProfile {
   address: UserAddress;
   preferences: UserPreferences;
   isEvalUser?: boolean;
+  isMcpEvaluator?: boolean;
   needsPreferenceSetup?: boolean;
   createdAt: string;
   updatedAt: string;

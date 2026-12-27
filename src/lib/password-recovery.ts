@@ -1,71 +1,127 @@
-import { createHash, randomBytes } from "node:crypto";
+import crypto from "node:crypto";
 import { hashPassword } from "./auth";
 import type { TwiggyStore } from "./db";
 
-const cooldownMs = 60_000;
-const resetLifetimeMs = 30 * 60_000;
+export const RECOVERY_CODE_COUNT = 3;
 
-function digest(secret: string) {
-  return createHash("sha256").update(secret).digest("hex");
-}
+// Unambiguous 32-character alphabet (no 0/O/1/I): 28 chars = 140 bits of randomness per code (>= 128 bits).
+const RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_CHAR_COUNT = 28;
+const CODE_GROUP_SIZE = 4;
 
-export function recoveryEmailConfig() {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.PASSWORD_RESET_FROM_EMAIL?.trim();
-  const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
-  if (!apiKey || !from || !appUrl) return null;
-  try {
-    const origin = new URL(appUrl);
-    if (origin.protocol !== "https:" && !(origin.protocol === "http:" &&
-      ["localhost", "127.0.0.1"].includes(origin.hostname))) return null;
-    return { apiKey, from, origin: origin.origin };
-  } catch {
-    return null;
+export const RECOVERY_WINDOW_MS = 15 * 60 * 1000;
+export const RECOVERY_MAX_ATTEMPTS_PER_ACCOUNT = 5;
+export const RECOVERY_MAX_ATTEMPTS_PER_IP = 15;
+
+export const INVALID_RECOVERY_MESSAGE = "Email or recovery code is incorrect.";
+export const RECOVERY_RATE_LIMIT_MESSAGE = "Too many password reset attempts. Please try again later.";
+
+function formatCode(raw: string): string {
+  const groups: string[] = [];
+  for (let i = 0; i < raw.length; i += CODE_GROUP_SIZE) {
+    groups.push(raw.slice(i, i + CODE_GROUP_SIZE));
   }
+  return groups.join("-");
 }
 
-export async function requestPasswordReset(
+export function generateSingleRecoveryCode(): string {
+  const bytes = crypto.randomBytes(CODE_CHAR_COUNT);
+  let raw = "";
+  for (let i = 0; i < CODE_CHAR_COUNT; i++) {
+    raw += RECOVERY_ALPHABET[bytes[i] & 31];
+  }
+  return formatCode(raw);
+}
+
+export function normalizeRecoveryCode(code: string): string {
+  return code.trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
+export function hashRecoveryCode(code: string): string {
+  const normalized = normalizeRecoveryCode(code);
+  return crypto
+    .createHash("sha256")
+    .update(`twiggy-recovery-v1:${normalized}`)
+    .digest("hex");
+}
+
+export function generateRecoveryCodes(count = RECOVERY_CODE_COUNT): {
+  codes: string[];
+  hashes: string[];
+} {
+  const codes: string[] = [];
+  const hashes: string[] = [];
+  const seen = new Set<string>();
+
+  while (codes.length < count) {
+    const code = generateSingleRecoveryCode();
+    const hash = hashRecoveryCode(code);
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    codes.push(code);
+    hashes.push(hash);
+  }
+  return { codes, hashes };
+}
+
+export function extractClientIp(req: Request): string {
+  const forwarded = req.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const first = forwarded.split(",")[0]?.trim();
+    if (first) return first.slice(0, 128);
+  }
+  const realIp = req.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp.slice(0, 128);
+  const cfIp = req.headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp.slice(0, 128);
+  return "unknown";
+}
+
+export async function attemptPasswordResetWithRecoveryCode(
   store: TwiggyStore,
-  email: string,
-  config: NonNullable<ReturnType<typeof recoveryEmailConfig>>,
-) {
-  const user = await store.getUserByEmail(email.trim());
-  if (!user?.passwordHash) return;
+  input: { email: string; recoveryCode: string; password: string; clientIp: string; now?: number },
+): Promise<
+  | { ok: true; userId: string }
+  | { ok: false; status: 401; error: string }
+  | { ok: false; status: 429; error: string; retryAfterSec: number }
+> {
+  const now = input.now ?? Date.now();
+  const normalizedEmail = input.email.trim().toLowerCase();
 
-  const now = Date.now();
-  const secret = randomBytes(32).toString("base64url");
-  const tokenHash = digest(secret);
-  const accepted = await store.setPasswordReset(user.id, {
-    tokenHash, requestedAt: now, expiresAt: now + resetLifetimeMs,
-  }, now - cooldownMs);
-  if (!accepted) return;
-
-  const link = new URL("/reset-password", config.origin);
-  link.hash = "token=" + user.id + "." + secret;
-  try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { Authorization: "Bearer " + config.apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        from: config.from, to: [user.email], subject: "Reset your Twiggy Genie password",
-        text: "Open this link to set a new password. It expires in 30 minutes.\n\n" + link.href +
-          "\n\nIf you did not request this, you can ignore this email.",
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!response.ok) throw new Error("Recovery email could not be delivered");
-  } catch (error) {
-    await store.clearPasswordReset(user.id, tokenHash);
-    throw error;
+  const limit = await store.checkAndRecordRecoveryAttempts(
+    [
+      { key: `ip:${input.clientIp}`, maxAttempts: RECOVERY_MAX_ATTEMPTS_PER_IP },
+      { key: `acct:${normalizedEmail}`, maxAttempts: RECOVERY_MAX_ATTEMPTS_PER_ACCOUNT },
+    ],
+    RECOVERY_WINDOW_MS,
+    now,
+  );
+  if (!limit.allowed) {
+    return {
+      ok: false,
+      status: 429,
+      error: RECOVERY_RATE_LIMIT_MESSAGE,
+      retryAfterSec: limit.retryAfterSec,
+    };
   }
-}
 
-export async function resetPassword(store: TwiggyStore, token: string, password: string) {
-  const match = /^(usr_[a-f0-9]{20})\.([A-Za-z0-9_-]{43})$/.exec(token);
-  if (!match) return false;
-  const [, id, secret] = match;
-  const tokenHash = digest(secret);
-  const user = await store.getUserById(id);
-  if (user?.passwordReset?.tokenHash !== tokenHash || user.passwordReset.expiresAt <= Date.now()) return false;
-  return store.consumePasswordReset(id, tokenHash, hashPassword(password), Date.now());
+  const normalizedCode = normalizeRecoveryCode(input.recoveryCode);
+  if (!normalizedCode) {
+    return { ok: false, status: 401, error: INVALID_RECOVERY_MESSAGE };
+  }
+
+  const codeHash = hashRecoveryCode(normalizedCode);
+  const passwordHash = hashPassword(input.password);
+  const result = await store.consumeRecoveryCodeAndResetPassword(
+    normalizedEmail,
+    codeHash,
+    passwordHash,
+    now,
+  );
+
+  if (!result.ok) {
+    return { ok: false, status: 401, error: INVALID_RECOVERY_MESSAGE };
+  }
+
+  return result;
 }

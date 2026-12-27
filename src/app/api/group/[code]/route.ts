@@ -3,7 +3,7 @@ import { z } from "zod";
 import { CommerceError, getMenu, replaceCartItems, searchRestaurants } from "@/lib/commerce";
 import { getStore } from "@/lib/db";
 import { checkDishOrderable, normalizeAllergenList, normalizeDiet } from "@/lib/guardrails";
-import { authenticateRequest } from "@/lib/request-auth";
+import { authenticateRequest, withAuth } from "@/lib/request-auth";
 
 const AddGroupItemSchema = z.object({
   action: z.enum(["add_item", "sync_to_host_cart"]).default("add_item"),
@@ -128,4 +128,20 @@ export async function POST(
     group = await store.getGroupOrder(code);
   }
   return NextResponse.json({ error: "The group cart changed. Try adding your dish again." }, { status: 409 });
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ code: string }> },
+) {
+  const { code } = await context.params;
+  return withAuth(req, async ({ user, store }) => {
+    const group = await store.getGroupOrder(code);
+    if (!group) return NextResponse.json({ error: "Group order not found" }, { status: 404 });
+    if (user.id !== group.host_user_id) {
+      return NextResponse.json({ error: "Only the group host can cancel this shared order" }, { status: 403 });
+    }
+    await store.deleteGroupOrder(group.code, user.id);
+    return NextResponse.json({ ok: true });
+  });
 }

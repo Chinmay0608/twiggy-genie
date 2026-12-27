@@ -91,6 +91,7 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
   const readReplies = useRef(false);
   const localDictation = useRef(false);
   const speechAttempt = useRef<symbol | null>(null);
+  const activeUtterance = useRef<SpeechSynthesisUtterance | null>(null);
   const draftPrefix = useRef("");
   const committedText = useRef("");
   const noSpeechRetries = useRef(0);
@@ -101,6 +102,8 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
   setDraftRef.current = setDraft;
 
   const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [speakingEnabled, setSpeakingEnabled] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [localAction, setLocalAction] = useState<"try" | "install" | null>(null);
@@ -126,10 +129,18 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
     setListening(false);
   }
 
+  function stopSpeaking() {
+    activeUtterance.current = null;
+    setSpeaking(false);
+    setSpeakingId(null);
+    if (typeof window !== "undefined") window.speechSynthesis?.cancel();
+  }
+
   useEffect(() => {
     chatOpen.current = open;
     if (!open) {
       stopListening(true);
+      stopSpeaking();
       setFeedback("");
       setLocalAction(null);
       setSettingUp(false);
@@ -138,7 +149,7 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
     return () => {
       chatOpen.current = false;
       stopListening(true);
-      if (readReplies.current) window.speechSynthesis?.cancel();
+      stopSpeaking();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -249,7 +260,7 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
       setFeedback("This preview doesn’t support browser dictation. Try opening the app in Chrome.");
       return;
     }
-    if (readReplies.current) window.speechSynthesis?.cancel();
+    if (readReplies.current) stopSpeaking();
     const attempt = Symbol();
     speechAttempt.current = attempt;
     shouldListen.current = true;
@@ -295,20 +306,34 @@ export function useGenieVoice(open: boolean, getDraft: () => string, setDraft: (
     readReplies.current = !readReplies.current;
     setSpeakingEnabled(readReplies.current);
     setFeedback("");
-    if (!readReplies.current) window.speechSynthesis.cancel();
+    if (!readReplies.current) stopSpeaking();
   }
 
-  function speak(reply: string) {
+  function speak(reply: string, messageId?: string) {
     if (!chatOpen.current || !readReplies.current || shouldListen.current || recognition.current || !reply.trim()) return;
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(genieReplyForSpeech(reply));
       utterance.lang = /[\u0900-\u097f]/.test(reply) ? "hi-IN" : "en-IN";
+      activeUtterance.current = utterance;
+      setSpeaking(true);
+      setSpeakingId(messageId ?? null);
+      const finish = () => {
+        if (activeUtterance.current !== utterance) return;
+        activeUtterance.current = null;
+        setSpeaking(false);
+        setSpeakingId(null);
+      };
+      utterance.onend = finish;
+      utterance.onerror = finish;
       window.speechSynthesis.speak(utterance);
     } catch {
+      activeUtterance.current = null;
+      setSpeaking(false);
+      setSpeakingId(null);
       setFeedback("The browser couldn’t read this reply aloud.");
     }
   }
 
-  return { listening, speakingEnabled, feedback, localAction, settingUp, enableLocalDictation, toggleListening, stopListening, toggleSpeaking, speak };
+  return { listening, speaking, speakingId, speakingEnabled, feedback, localAction, settingUp, enableLocalDictation, toggleListening, stopListening, toggleSpeaking, speak, stopSpeaking };
 }

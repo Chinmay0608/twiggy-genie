@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { POST as evalTokenPost } from "@/app/api/eval/token/route";
 import { POST as mcpPost } from "@/app/mcp/route";
+import { POST as orderPreview } from "@/app/api/orders/preview/route";
 import { POST as signupPost } from "@/app/api/auth/signup/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as profileGet, PATCH as profilePatch } from "@/app/api/profile/route";
@@ -108,6 +109,20 @@ describe("Required HTTP & MCP endpoint contract", () => {
       }
       const cart = await client.callTool({ name: "view_cart", arguments: {} });
       expect(cart.structuredContent).toMatchObject({ pricing: { total: 0 }, cart: { items: [] } });
+      const catalogue = await client.callTool({ name: "search_restaurants", arguments: { open_only: true } });
+      const { restaurants } = catalogue.structuredContent as { restaurants: { matching_dishes: Dish[] }[] };
+      const dish = restaurants[0].matching_dishes[0];
+      expect((await client.callTool({ name: "add_to_cart", arguments: { dish_id: dish.id } })).isError).toBeFalsy();
+      const mcpPreview = await client.callTool({ name: "preview_order", arguments: {} });
+      const confirmation = (mcpPreview.structuredContent as { confirmation_id?: string } | undefined)?.confirmation_id;
+      expect(confirmation).toEqual(expect.any(String));
+      const placed = await client.callTool({ name: "place_order", arguments: { confirmation_id: confirmation } });
+      expect(placed.structuredContent).toMatchObject({ order: { status: "PLACED" } });
+      const storefront = await orderPreview(new Request("http://localhost/api/orders/preview", {
+        method: "POST", headers: { Authorization: "Bearer " + tokenJson.token },
+      }));
+      expect(storefront.status).toBe(403);
+
     } finally {
       await client.close();
     }
@@ -121,6 +136,11 @@ describe("Required HTTP & MCP endpoint contract", () => {
     expect(profRes.status).toBe(200);
     const profJson = await profRes.json();
     expect(profJson.user.city).toBe("Mumbai");
+  });
+
+  it.each(["", "?lat=12.9", "?lat=&lng=0"])("rejects missing or blank GPS coordinates %s", async (query) => {
+    const response = await reverseLocationGet(new Request("http://localhost/api/location/reverse" + query));
+    expect(response.status).toBe(400);
   });
 
   it("supports signup and login with scrypt-hashed passwords", async () => {

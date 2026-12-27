@@ -2,9 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { resolveDetectedLocation, type ReverseGeocodedParts } from "@/lib/geo";
 
+const coordinate = z.string().trim().min(1).pipe(z.coerce.number());
+
 const CoordsSchema = z.object({
-  lat: z.coerce.number().min(-90).max(90),
-  lng: z.coerce.number().min(-180).max(180),
+  lat: coordinate.pipe(z.number().min(-90).max(90)),
+  lng: coordinate.pipe(z.number().min(-180).max(180)),
 });
 
 interface NominatimResponse {

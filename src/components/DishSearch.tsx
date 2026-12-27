@@ -3,10 +3,22 @@
 import { Search, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
-export default function DishSearch({ query, dishes, onSearch }: {
+export default function DishSearch({
+  query,
+  dishes,
+  onSearch,
+  onFocusChange,
+  onDraftChange,
+  className = "",
+  placeholder = "Search dishes or spots",
+}: {
   query: string;
   dishes: readonly string[] | null;
   onSearch: (value: string) => void;
+  onFocusChange?: (focused: boolean) => void;
+  onDraftChange?: (hasDraft: boolean) => void;
+  className?: string;
+  placeholder?: string;
 }) {
   const listId = useId();
   const [draft, setDraft] = useState(query);
@@ -30,19 +42,33 @@ export default function DishSearch({ query, dishes, onSearch }: {
     setDraft(search);
     setOpen(false);
     setActive(-1);
+    onDraftChange?.(Boolean(search));
     onSearch(search);
   }
 
-  return <div className="hero-search-panel">
+  return <div className={"hero-search-panel" + (className ? " " + className : "")}>
     <form className="hero-search" role="search" onSubmit={(event) => { event.preventDefault(); submit(highlighted ?? draft); }}>
-      <Search size={21} aria-hidden="true" />
+      <Search size={20} aria-hidden="true" />
       <input
-        aria-label="Search restaurants and dishes" placeholder="Search for a dish or restaurant" value={draft}
+        aria-label="Search restaurants and dishes" placeholder={placeholder} value={draft}
         role="combobox" aria-autocomplete="list" aria-controls={listId} aria-expanded={matches.length > 0}
         aria-activedescendant={highlighted ? listId + "-" + active : undefined}
-        onChange={(event) => { setDraft(event.target.value); setOpen(true); setActive(-1); }}
-        onFocus={() => { if (draft.trim() !== query) setOpen(true); }}
-        onBlur={() => { setOpen(false); setActive(-1); }}
+        onChange={(event) => {
+          const next = event.target.value;
+          setDraft(next);
+          setOpen(true);
+          setActive(-1);
+          onDraftChange?.(Boolean(next.trim()));
+        }}
+        onFocus={() => {
+          onFocusChange?.(true);
+          if (draft.trim() !== query) setOpen(true);
+        }}
+        onBlur={() => {
+          onFocusChange?.(false);
+          setOpen(false);
+          setActive(-1);
+        }}
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter") {

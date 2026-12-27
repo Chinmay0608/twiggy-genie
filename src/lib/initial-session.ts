@@ -1,6 +1,7 @@
 import { verifyToken } from "./auth";
 import { searchRestaurants, viewCart } from "./commerce";
 import { getStore } from "./db";
+import type { OrderPricing } from "./pricing";
 import { publicUserView } from "./request-auth";
 import { syncOrderLifecycle } from "./simulator";
 import type { Cart, OrderRecord } from "./types";
@@ -12,7 +13,7 @@ export interface InitialSessionData {
   restaurants: InitialCatalogRestaurant[];
   availableDishes: string[];
   cart: Cart;
-  pricing: { subtotal: number; delivery_fee: number; taxes: number; total: number };
+  pricing: OrderPricing;
   cartEta: number | null;
   orders: OrderRecord[];
 }

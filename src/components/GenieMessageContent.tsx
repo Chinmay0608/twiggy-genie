@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, CheckCircle2, Clock, MapPin, ShoppingBag } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, MapPin, ShoppingBag, Square } from "lucide-react";
+import { DeliveryFeeRows } from "./FoodDesign";
 import { parseGenieReply } from "@/lib/format-genie-message";
 import type { ToolTraceEvent } from "@/lib/types";
 
@@ -33,16 +34,20 @@ export default function GenieMessageContent({
   provider,
   canQuickConfirm,
   streaming,
+  isSpeaking,
   onQuickConfirm,
   onOpenOrders,
+  onStopSpeaking,
 }: {
   content: string;
   traces?: ToolTraceEvent[];
   provider?: string;
   canQuickConfirm?: boolean;
   streaming?: boolean;
+  isSpeaking?: boolean;
   onQuickConfirm?: () => void;
   onOpenOrders?: () => void;
+  onStopSpeaking?: () => void;
 }) {
   const parsed = content ? parseGenieReply(content) : null;
   const totalTraceMs = traces?.reduce((sum, trace) => sum + trace.duration_ms, 0) ?? 0;
@@ -83,10 +88,11 @@ export default function GenieMessageContent({
               <dt>Items</dt>
               <dd>{parsed.subtotal}</dd>
             </div>
-            <div>
-              <dt>Delivery</dt>
-              <dd>{parsed.deliveryFee}</dd>
-            </div>
+            <DeliveryFeeRows
+              subtotal={Number(parsed.subtotal.replace(/[^\d]/g, ""))}
+              deliveryFee={Number(parsed.deliveryFee.replace(/[^\d]/g, ""))}
+              label="Delivery"
+            />
             <div>
               <dt>Taxes</dt>
               <dd>{parsed.taxes}</dd>
@@ -200,6 +206,15 @@ export default function GenieMessageContent({
             }
             return <p key={index}>{renderInlineMarkdown(block.text)}</p>;
           })}
+        </div>
+      )}
+
+      {isSpeaking && onStopSpeaking && (
+        <div className="genie-speaking-bar">
+          <button type="button" className="genie-stop-speaking-btn" aria-label="Stop speaking" onClick={onStopSpeaking}>
+            <Square size={11} fill="currentColor" />
+            <span>Stop speaking</span>
+          </button>
         </div>
       )}
 

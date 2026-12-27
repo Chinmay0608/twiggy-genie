@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { runGenieTurn, type ChatTurnMessage } from "@/lib/agent";
-import { addToCart, calculatePricing, getMenu } from "@/lib/commerce";
+import { addToCart, calculatePricing, getMenu, placeOrder, previewOrder } from "@/lib/commerce";
 import { createMemoryStoreForTest } from "@/lib/db";
 import { parseStructuredBlocks } from "@/lib/format-genie-message";
 import { defaultCoordsForCity } from "@/lib/geo";
@@ -8,6 +8,12 @@ import { createEvalOrSignupUser } from "@/lib/request-auth";
 import type { Dish } from "@/lib/types";
 
 const complete = vi.hoisted(() => vi.fn());
+const geminiComplete = vi.hoisted(() => vi.fn());
+vi.mock("@google/genai", () => ({
+  GoogleGenAI: class {
+    models = { generateContent: geminiComplete };
+  },
+}));
 vi.mock("groq-sdk", () => ({
   default: class {
     static APIError = class extends Error {};
@@ -16,6 +22,7 @@ vi.mock("groq-sdk", () => ({
 }));
 afterEach(() => {
   complete.mockReset();
+  geminiComplete.mockReset();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -40,6 +47,81 @@ async function dosaFixture() {
 }
 
 describe("Genie conversation follow-ups", () => {
+  it("tries an available Gemini model when the configured model returns 404", async () => {
+    vi.stubEnv("GEMINI_API_KEY", "fixture-key");
+    vi.stubEnv("GEMINI_MODEL", "retired-model");
+    geminiComplete.mockRejectedValueOnce(Object.assign(new Error("Not found"), { status: 404 }))
+      .mockResolvedValueOnce({ text: "Which cuisine would you like?" });
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "gemini", messages: [{ role: "user", content: "Can you help me choose?" }],
+    });
+    expect(result.provider).toBe("gemini");
+    expect(geminiComplete.mock.calls.map(([request]) => request.model)).toEqual(["retired-model", "gemini-3.1-flash-lite"]);
+    expect(result.reply).toBe("Which cuisine would you like?");
+  });
+
+  it("keeps a Hinglish rupee budget distinct from dish quantity", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", password: "fixture-password" });
+    const result = await runGenieTurn({ store, user, preferredProvider: "fallback", messages: [
+      { role: "user", content: "Bhai 400 ke andar veg dosa bhejo" },
+    ] });
+    expect(result.checkout_id, result.reply).toBeDefined();
+    expect((await store.getCart(user.id)).items).toMatchObject([{ quantity: 1 }]);
+    expect(result.traces.find(({ tool }) => tool === "preview_order")?.result).toMatchObject({ total: expect.any(Number) });
+    expect(calculatePricing((await store.getCart(user.id)).subtotal, 1).total).toBeLessThanOrEqual(400);
+  });
+
+  it("recommends a Jain lunch from a savory menu within budget", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "jain", city: "Bengaluru", allergens: ["dairy"], budget: 420 });
+    const result = await runGenieTurn({ store, user, preferredProvider: "fallback", messages: [
+      { role: "user", content: "Recommend a lunch dish within my saved budget" },
+    ] });
+    const picks = parseStructuredBlocks(result.reply).find((block) => block.type === "table");
+    expect(picks?.rows.length).toBeGreaterThan(0);
+    for (const [, restaurant] of picks?.rows ?? []) {
+      expect((await store.getAllRestaurants()).find(({ name }) => name === restaurant)?.cuisine).not.toBe("Desserts");
+    }
+  });
+
+  it("rebuilds model recommendation tables using the catalogue total and ETA", async () => {
+    vi.stubEnv("GROQ_API_KEY", "fixture-key");
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", budget: 500 });
+    const menu = await getMenu(store, user, { restaurant_id: "R001", query: "Masala Dosa" });
+    const combos = menu.safe_dishes.filter(({ name }) => name === "Masala Dosa (Combo)");
+    complete.mockResolvedValueOnce({ choices: [{ message: { content: null, tool_calls: [{
+      id: "menu", type: "function", function: { name: "get_menu", arguments: '{"restaurant_id":"R001","query":"Masala Dosa"}' },
+    }] } }] }).mockResolvedValueOnce({ choices: [{ message: { content: [
+      "| Dish | Restaurant | Total | ETA |", "|---|---|---|---|",
+      "| Masala Dosa (Combo) | Chaat Hub 1 | ₹1 | 1 min |",
+    ].join("\n") } }] });
+    const result = await runGenieTurn({ store, user, preferredProvider: "groq", messages: [
+      { role: "user", content: "Recommend a Masala Dosa in a table" },
+    ] });
+    const table = parseStructuredBlocks(result.reply).find((block) => block.type === "table");
+    const verified = combos.map((dish) => [dish.name, "Chaat Hub 1", "₹" + calculatePricing(dish.price, 1).total, dish.eta_minutes + " min"]);
+    expect(verified).toContainEqual(table?.rows[0]);
+    expect(table?.rows.some((row) => row.includes("₹1") || row.includes("1 min"))).toBe(false);
+  });
+
+  it("recommends the exact past dish from order history in fallback mode", async () => {
+    const { store, user, item } = await dosaFixture();
+    const preview = await previewOrder(store, user);
+    await placeOrder(store, user, preview);
+    const result = await runGenieTurn({
+      store, user: (await store.getUserById(user.id))!, preferredProvider: "fallback",
+      messages: [{ role: "user", content: "Suggest my usual or today's top pick" }],
+    });
+    expect(result.reply).toContain("From your order history");
+    expect(result.reply).toContain(item.name);
+    expect(result.reply).toContain("Chaat Hub 1");
+    expect((await store.getCart(user.id)).items).toEqual([]);
+  });
+
   it("streams provider replies with plain fee copy and clean formatting", async () => {
     vi.stubEnv("GROQ_API_KEY", "fixture-key");
     const store = createMemoryStoreForTest();
@@ -272,7 +354,7 @@ describe("Genie conversation follow-ups", () => {
       id: "search", type: "function", function: { name: "search_restaurants", arguments: '{"open_only":true,"limit":40}' },
     }] } }] }).mockResolvedValueOnce({ choices: [{ message: { content: "I couldn't find a dish within your budget." } }] });
     const answer = await runGenieTurn({
-      store, user, preferredProvider: "groq", messages: [{ role: "user", content: "Recommend a lunch dish within my saved budget" }],
+      store, user, preferredProvider: "groq", messages: [{ role: "user", content: "Recommend something within my saved budget" }],
     });
     const { restaurants } = answer.traces[0].result as { restaurants: { cuisine: string; name: string; matching_dishes: Dish[] }[] };
     const verified = restaurants.filter((restaurant) => restaurant.cuisine !== "Desserts")

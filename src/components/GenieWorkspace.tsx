@@ -1,26 +1,29 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, ArrowRight, ArrowUpDown, Bike, Check, CheckCircle2, ChevronDown, ChevronRight,
-  Clock, Copy, Flame, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
-  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Star, Store, Trash2, Utensils, Volume2, VolumeX, X,
+  Clock, Copy, Download, Flame, KeyRound, LocateFixed, LogOut, MapPin, Mic, MicOff, Minus, Navigation, Plus, ReceiptText, Search, Send,
+  Share2, ShieldCheck, ShoppingBag, SlidersHorizontal, Sparkles, Square, Star, Store, Trash2, Utensils, Volume2, VolumeX, X,
 } from "lucide-react";
 import { CITY_COORDS, CITY_NEIGHBORHOODS, defaultCoordsForCity } from "@/lib/geo";
 import { restaurantMatchesPreferences } from "@/lib/guardrails";
 import type { InitialSessionData } from "@/lib/initial-session";
 import { MENU_SORT_OPTIONS, sortMenuDishes, spiceLabel, type MenuSortOption } from "@/lib/menu-sort";
 import { groupMenuDishes } from "@/lib/menu-sections";
+import { calculatePricing } from "@/lib/pricing";
 import type { Cart, DietType, OrderRecord, ToolTraceEvent } from "@/lib/types";
-import { assignRestaurantCovers, Brand, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
+import { assignRestaurantCovers, Brand, DeliveryFeeRows, dietLabel, FoodImage, orderMoney, PasswordField, restaurantCover, ShopDialog } from "./FoodDesign";
 import FoodPicker from "./FoodPicker";
 import DishSearch from "./DishSearch";
+import HeroBannerCarousel from "./HeroBannerCarousel";
 import GenieMessageContent from "./GenieMessageContent";
 import SiteFooter from "./SiteFooter";
 import { useGenieVoice } from "./useGenieVoice";
 import { LandingPage } from "./LandingPage";
 
 const DELIVERY_CITIES = Object.keys(CITY_COORDS);
+const SEARCH_DOCKED_KEY = "twiggy_search_docked_v1";
 
 interface UiDish {
   id: string;
@@ -228,12 +231,16 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
+  const [issuedRecoveryCodes, setIssuedRecoveryCodes] = useState<string[] | null>(null);
+  const [recoveryCodesCopied, setRecoveryCodesCopied] = useState(false);
+  const pendingGuestReload = useRef(false);
   const [city, setCity] = useState(initialSession?.user.city ?? "Bengaluru");
   const [street, setStreet] = useState(() => initialStreetForUser(initialSession));
   const [diet, setDiet] = useState<DietType>(initialSession?.user.diet ?? "veg");
   const [allergens, setAllergens] = useState<string[]>(initialSession?.user.allergens ?? ["peanut"]);
   const [budget, setBudget] = useState(initialSession?.user.budget ?? 500);
   const [authError, setAuthError] = useState("");
+  const [authSuccess, setAuthSuccess] = useState("");
   const [authPending, setAuthPending] = useState(false);
   const [setupPending, setSetupPending] = useState(false);
   const [view, setView] = useState<"browse" | "orders">(initialView);
@@ -241,9 +248,15 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const [genieOpen, setGenieOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recoveryEmail, setRecoveryEmail] = useState("");
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [recoveryFeedback, setRecoveryFeedback] = useState<{ message: string; success: boolean } | null>(null);
   const [recoveryPending, setRecoveryPending] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [regenPassword, setRegenPassword] = useState("");
+  const [regenPending, setRegenPending] = useState(false);
+  const [regenError, setRegenError] = useState("");
   const [locationOpen, setLocationOpen] = useState(false);
   const [locating, setLocating] = useState(false);
   const [pendingCoords, setPendingCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -259,6 +272,20 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const [menuDishes, setMenuDishes] = useState<UiDish[]>([]);
   const [blockedDishCount, setBlockedDishCount] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchDockPhase, setSearchDockPhase] = useState<"hero" | "collapsing" | "flying" | "unfolding" | "docked">(
+    initialView !== "browse" ? "docked" : "hero",
+  );
+  const [heroSearchFocused, setHeroSearchFocused] = useState(false);
+  const [heroSearchHasDraft, setHeroSearchHasDraft] = useState(false);
+  const [flyPill, setFlyPill] = useState<{
+    left: number;
+    top: number;
+    dx: number;
+    dy: number;
+    launched: boolean;
+  } | null>(null);
+  const heroSearchSlotRef = useRef<HTMLDivElement | null>(null);
+  const headerSearchSlotRef = useRef<HTMLDivElement | null>(null);
   const [cuisine, setCuisine] = useState("");
   const [quickDelivery, setQuickDelivery] = useState(false);
   const [withinBudget, setWithinBudget] = useState(true);
@@ -271,7 +298,11 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   const catalogRequest = useRef<AbortController | null>(null);
   const menuRequest = useRef<AbortController | null>(null);
   const [cart, setCart] = useState<Cart | null>(initialSession?.cart ?? null);
-  const [pricing, setPricing] = useState(initialSession?.pricing ?? { subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 });
+  const cartRef = useRef<Cart | null>(cart);
+  cartRef.current = cart;
+  const cartQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const cartSeqRef = useRef(0);
+  const [pricing, setPricing] = useState(initialSession?.pricing ?? calculatePricing(0, 0));
   const [cartEta, setCartEta] = useState<number | null>(initialSession?.cartEta ?? null);
   const [preview, setPreview] = useState<OrderPreviewState | null>(null);
   const [highValueChecked, setHighValueChecked] = useState(false);
@@ -294,6 +325,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   inputRef.current = input;
   const voice = useGenieVoice(genieOpen, () => inputRef.current, setInput);
   const [streaming, setStreaming] = useState(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [statusNotice, setStatusNotice] = useState("");
 
@@ -436,18 +468,28 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       }
       if (guest) document.cookie = "twiggy_token=" + encodeURIComponent(data.token) + "; path=/; max-age=604800; SameSite=Lax";
       localStorage.setItem("twiggy_token", data.token);
-      if (!guest && user?.isGuest) {
+      sessionStorage.removeItem(SEARCH_DOCKED_KEY);
+      const hasRecoveryCodes = Array.isArray(data.recoveryCodes) && data.recoveryCodes.length > 0;
+      const isGuestUpgrade = !guest && Boolean(user?.isGuest);
+      if (isGuestUpgrade && !hasRecoveryCodes) {
         // Load the account workspace with its own cart, profile, and search filters.
         window.location.replace("/");
         return;
       }
+      pendingGuestReload.current = isGuestUpgrade && hasRecoveryCodes;
+      setSearchDockPhase("hero");
+      setFlyPill(null);
       setToken(data.token);
       const signedIn = await refreshAll(data.token);
       if (signedIn) {
         setAuthOpen(false);
+        if (hasRecoveryCodes) {
+          setRecoveryCodesCopied(false);
+          setIssuedRecoveryCodes(data.recoveryCodes);
+        }
         onReady?.(data.token);
       }
-      if (signedIn && reopenGenieAfterLogin.current) {
+      if (signedIn && !hasRecoveryCodes && reopenGenieAfterLogin.current) {
         reopenGenieAfterLogin.current = false;
         setGenieOpen(true);
       }
@@ -461,7 +503,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   function browseAsGuest(query = "", category = "", openGenie = false) {
     if (authPending) return;
     const selectedCity = city;
-    void authenticate("/api/eval/token", { diet, allergens, city: selectedCity, budget }, true, (session) => {
+    void authenticate("/api/auth/guest", { diet, allergens, city: selectedCity, budget }, true, (session) => {
       if (query || category) void searchCatalog(query, category, false, selectedCity, session);
       if (openGenie) setGenieOpen(true);
     });
@@ -470,6 +512,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   function openAuth(mode: "login" | "signup") {
     setAuthMode(mode);
     setAuthError("");
+    setAuthSuccess("");
     setAuthOpen(true);
   }
 
@@ -482,30 +525,119 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   async function handleAuthSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (authPending) return;
+    setAuthSuccess("");
     const payload = authMode === "signup"
       ? { email, password, name, city }
       : { email, password };
     await authenticate("/api/auth/" + authMode, payload);
   }
 
-  async function sendRecoveryEmail(event: React.FormEvent) {
+  async function submitRecoveryReset(event: React.FormEvent) {
     event.preventDefault();
     if (recoveryPending) return;
     setRecoveryFeedback(null);
+    if (newPassword !== confirmNewPassword) {
+      setRecoveryFeedback({ message: "The passwords don’t match.", success: false });
+      return;
+    }
     setRecoveryPending(true);
     try {
-      const response = await fetch("/api/auth/forgot-password", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: recoveryEmail }),
+      const response = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: recoveryEmail,
+          recoveryCode: recoveryCodeInput,
+          password: newPassword,
+        }),
       });
       const data = await response.json();
-      setRecoveryFeedback({
-        message: response.ok ? data.message : data.error || "Could not request a reset link.",
-        success: response.ok,
-      });
+      if (!response.ok) {
+        setRecoveryFeedback({ message: data.error || "Email or recovery code is incorrect.", success: false });
+        return;
+      }
+      localStorage.removeItem("twiggy_token");
+      setRecoveryOpen(false);
+      setRecoveryCodeInput("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setEmail(recoveryEmail);
+      setPassword("");
+      setAuthMode("login");
+      setAuthError("");
+      setAuthSuccess("Password updated! Log in with your new password.");
+      setAuthOpen(true);
     } catch {
       setRecoveryFeedback({ message: "Could not connect. Please try again.", success: false });
     } finally {
       setRecoveryPending(false);
+    }
+  }
+
+  async function regenerateRecoveryCodes(event: React.FormEvent) {
+    event.preventDefault();
+    if (regenPending) return;
+    setRegenError("");
+    setRegenPending(true);
+    try {
+      const response = await fetch("/api/auth/recovery-codes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ currentPassword: regenPassword }),
+      });
+      const data = await response.json();
+      if (!response.ok || !Array.isArray(data.recoveryCodes)) {
+        setRegenError(data.error || "Could not generate new recovery codes.");
+        return;
+      }
+      setRegenPassword("");
+      setPreferencesOpen(false);
+      setRecoveryCodesCopied(false);
+      setIssuedRecoveryCodes(data.recoveryCodes);
+      await refreshAll();
+    } catch {
+      setRegenError("Could not connect. Please try again.");
+    } finally {
+      setRegenPending(false);
+    }
+  }
+
+  async function copyRecoveryCodes() {
+    if (!issuedRecoveryCodes?.length) return;
+    try {
+      await navigator.clipboard.writeText(issuedRecoveryCodes.join("\n"));
+      setRecoveryCodesCopied(true);
+    } catch {
+      setRecoveryCodesCopied(false);
+    }
+  }
+
+  function downloadRecoveryCodes() {
+    if (!issuedRecoveryCodes?.length) return;
+    const text = [
+      "Twiggy Genie — Account Recovery Codes",
+      "Keep these codes in a safe place. Each code works once.",
+      "",
+      ...issuedRecoveryCodes.map((code, index) => `${index + 1}. ${code}`),
+      "",
+    ].join("\n");
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "twiggy-genie-recovery-codes.txt";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function acknowledgeRecoveryCodes() {
+    setIssuedRecoveryCodes(null);
+    setRecoveryCodesCopied(false);
+    if (pendingGuestReload.current) {
+      pendingGuestReload.current = false;
+      window.location.replace("/");
     }
   }
 
@@ -514,6 +646,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       const response = await fetch("/api/auth/logout", { method: "POST" });
       if (!response.ok) throw new Error("Sign out failed");
       localStorage.removeItem("twiggy_token");
+      sessionStorage.removeItem(SEARCH_DOCKED_KEY);
       window.location.assign("/");
     } catch {
       setStatusNotice("Could not sign out. Try again.");
@@ -635,6 +768,81 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     }
   }
 
+  useLayoutEffect(() => {
+    if (!user || user.needsPreferenceSetup) return;
+    if (sessionStorage.getItem(SEARCH_DOCKED_KEY) === "1") {
+      setSearchDockPhase((current) => (current === "docked" ? current : "docked"));
+    }
+  }, [user]);
+
+  const finishSearchFlight = useCallback(() => {
+    setFlyPill(null);
+    setSearchDockPhase((current) => (current === "flying" ? "unfolding" : current));
+  }, []);
+
+  useEffect(() => {
+    if (searchDockPhase === "docked") {
+      sessionStorage.setItem(SEARCH_DOCKED_KEY, "1");
+    }
+  }, [searchDockPhase]);
+
+  useEffect(() => {
+    if (!user || user.needsPreferenceSetup || view !== "browse" || selectedRestaurant) return;
+
+    if (searchDockPhase === "hero") {
+      if (heroSearchFocused || heroSearchHasDraft || searchQuery.trim()) return;
+      const timer = window.setTimeout(() => {
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+          setSearchDockPhase("docked");
+          return;
+        }
+        setSearchDockPhase("collapsing");
+      }, 3000);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (searchDockPhase === "collapsing") {
+      const timer = window.setTimeout(() => {
+        const from = heroSearchSlotRef.current?.getBoundingClientRect();
+        const to = headerSearchSlotRef.current?.getBoundingClientRect();
+        if (from && to && to.width > 0) {
+          const pillSize = 44;
+          const left = from.left;
+          const top = from.top + Math.max(0, (from.height - pillSize) / 2);
+          const toLeft = to.left + Math.max(0, (to.width - pillSize) / 2);
+          const toTop = to.top + Math.max(0, (to.height - pillSize) / 2);
+          const dx = toLeft - left;
+          const dy = toTop - top;
+          setFlyPill({ left, top, dx, dy, launched: false });
+          setSearchDockPhase("flying");
+        } else {
+          setSearchDockPhase("docked");
+        }
+      }, 640);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (searchDockPhase === "flying") {
+      let frame2 = 0;
+      const frame1 = window.requestAnimationFrame(() => {
+        frame2 = window.requestAnimationFrame(() => {
+          setFlyPill((current) => (current ? { ...current, launched: true } : null));
+        });
+      });
+      const fallbackTimer = window.setTimeout(finishSearchFlight, 1380);
+      return () => {
+        window.cancelAnimationFrame(frame1);
+        if (frame2) window.cancelAnimationFrame(frame2);
+        window.clearTimeout(fallbackTimer);
+      };
+    }
+
+    if (searchDockPhase === "unfolding") {
+      const timer = window.setTimeout(() => setSearchDockPhase("docked"), 740);
+      return () => window.clearTimeout(timer);
+    }
+  }, [user, view, selectedRestaurant, searchDockPhase, heroSearchFocused, heroSearchHasDraft, searchQuery, finishSearchFlight]);
+
   async function searchCatalog(
     query: string,
     category = cuisine,
@@ -643,6 +851,12 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     session?: string,
     opts?: { sort?: SortOption; withinBudget?: boolean },
   ) {
+    if (query.trim() && searchDockPhase !== "docked") {
+      setFlyPill(null);
+      setHeroSearchFocused(false);
+      setHeroSearchHasDraft(false);
+      setSearchDockPhase("docked");
+    }
     const nextSort = opts?.sort ?? sortBy;
     const nextWithinBudget = opts?.withinBudget ?? withinBudget;
     setSearchQuery(query);
@@ -687,6 +901,10 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
   }
 
   async function openMenu(restaurant: UiRestaurant) {
+    if (searchDockPhase !== "docked") {
+      setFlyPill(null);
+      setSearchDockPhase("docked");
+    }
     setSelectedRestaurant(restaurant);
     setMenuDishes([]);
     setBlockedDishCount(0);
@@ -714,15 +932,46 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     }
   }
 
+  async function syncCartOnly() {
+    const cartRes = await fetch("/api/cart", { headers: authHeaders }).catch(() => null);
+    if (!cartRes?.ok) return;
+    const cj = await cartRes.json();
+    cartRef.current = cj.cart;
+    setCart(cj.cart);
+    setPricing(cj.pricing);
+    setCartEta(cj.eta_minutes ?? null);
+  }
+
   async function clearCart() {
-    const response = await fetch("/api/cart", { method: "DELETE", headers: authHeaders }).catch(() => null);
-    if (!response?.ok) {
-      setStatusNotice("Could not clear the cart. Please try again.");
-      return;
+    const seq = ++cartSeqRef.current;
+    const current = cartRef.current;
+    if (current) {
+      const emptied: Cart = { ...current, restaurant_id: null, restaurant_name: null, items: [], subtotal: 0 };
+      cartRef.current = emptied;
+      setCart(emptied);
     }
+    setPricing(calculatePricing(0, 0));
+    setCartEta(null);
     setPreview(null);
+    setHighValueChecked(false);
     setStatusNotice("");
-    await refreshAll();
+    const task = cartQueueRef.current.then(async () => {
+      const response = await fetch("/api/cart", { method: "DELETE", headers: authHeaders }).catch(() => null);
+      if (!response?.ok) {
+        setStatusNotice("Could not clear the cart. Please try again.");
+        await syncCartOnly();
+        return;
+      }
+      const data = await response.json();
+      if (seq === cartSeqRef.current) {
+        cartRef.current = data.cart;
+        setCart(data.cart);
+        setPricing(data.pricing);
+        setCartEta(data.eta_minutes ?? null);
+      }
+    });
+    cartQueueRef.current = task;
+    await task;
   }
 
   async function copyMcpToken() {
@@ -737,42 +986,90 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
 
   async function manualAddDish(dishId: string) {
     setStatusNotice("");
-    const res = await fetch("/api/cart", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders },
-      body: JSON.stringify({ dish_id: dishId, quantity: 1, replace_cart: true }),
+    const seq = ++cartSeqRef.current;
+    const task = cartQueueRef.current.then(async () => {
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders },
+        body: JSON.stringify({ dish_id: dishId, quantity: 1, replace_cart: true }),
+      }).catch(() => null);
+      if (!res) {
+        setStatusNotice("Could not add this dish. Try again.");
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        setStatusNotice(data.error || "Blocked by safety rule");
+        return;
+      }
+      if (seq === cartSeqRef.current) {
+        cartRef.current = data.cart;
+        setCart(data.cart);
+        setPricing(data.pricing);
+        setPreview(null);
+        setHighValueChecked(false);
+        const restaurant = selectedRestaurant;
+        if (restaurant && restaurant.id === data.cart?.restaurant_id) {
+          setCartEta(restaurant.eta_minutes ?? null);
+        }
+      }
     });
-    const data = await res.json();
-    if (!res.ok) {
-      setStatusNotice(data.error || "Blocked by safety rule");
-      return;
-    }
-    setCart(data.cart);
-    setPricing(data.pricing);
-    setPreview(null);
-    await refreshAll();
+    cartQueueRef.current = task;
+    await task;
   }
 
   async function manualQty(dishId: string, qty: number) {
     setStatusNotice("");
-    try {
-      const res = await fetch("/api/cart", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify({ dish_id: dishId, quantity: qty }),
+    setPreview(null);
+    setHighValueChecked(false);
+    const seq = ++cartSeqRef.current;
+    const current = cartRef.current;
+    if (current) {
+      const nextItems = current.items.flatMap((item) => {
+        if (item.dish_id !== dishId) return [item];
+        if (qty <= 0) return [];
+        return [{ ...item, quantity: qty, line_total: qty * item.unit_price }];
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setStatusNotice(data.error || "Could not update the cart");
-      } else {
-        setCart(data.cart);
-        setPricing(data.pricing);
-      }
-      setPreview(null);
-      await refreshAll();
-    } catch {
-      setStatusNotice("Could not update the cart. Try again.");
+      const subtotal = nextItems.reduce((sum, item) => sum + item.line_total, 0);
+      const nextCart: Cart = {
+        ...current,
+        restaurant_id: nextItems.length > 0 ? current.restaurant_id : null,
+        restaurant_name: nextItems.length > 0 ? current.restaurant_name : null,
+        items: nextItems,
+        subtotal,
+      };
+      cartRef.current = nextCart;
+      setCart(nextCart);
+      setPricing(calculatePricing(subtotal, nextItems.length));
+      if (nextItems.length === 0) setCartEta(null);
     }
+
+    const task = cartQueueRef.current.then(async () => {
+      try {
+        const res = await fetch("/api/cart", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", ...authHeaders },
+          body: JSON.stringify({ dish_id: dishId, quantity: qty }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setStatusNotice(data.error || "Could not update the cart");
+          await syncCartOnly();
+          return;
+        }
+        if (seq === cartSeqRef.current) {
+          cartRef.current = data.cart;
+          setCart(data.cart);
+          setPricing(data.pricing);
+          if (!data.cart?.items?.length) setCartEta(null);
+        }
+      } catch {
+        setStatusNotice("Could not update the cart. Try again.");
+        await syncCartOnly();
+      }
+    });
+    cartQueueRef.current = task;
+    await task;
   }
 
   async function handlePreviewCheckout() {
@@ -871,10 +1168,34 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       if (!res.ok) throw new Error(data.error || "Could not sync group cart.");
       setPreview(null);
       setHighValueChecked(false);
-      await refreshAll();
+      await syncCartOnly();
       setStatusNotice("Synced group items into your cart.");
     } catch (error) {
       setStatusNotice(error instanceof TypeError ? "Could not sync group cart. Try again." : (error as Error).message);
+    } finally {
+      setGroupPending(false);
+    }
+  }
+
+  async function cancelGroupLink() {
+    if (!groupCode || groupPending) return;
+    setGroupPending(true);
+    setStatusNotice("");
+    try {
+      const res = await fetch(`/api/group/${encodeURIComponent(groupCode)}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      if (!res.ok && res.status !== 404) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || "Could not cancel the shared order.");
+      }
+      setGroupCode(null);
+      setManualInvite("");
+      if (groupStorageKey) localStorage.removeItem(groupStorageKey);
+      setStatusNotice("Shared order cancelled.");
+    } catch (error) {
+      setStatusNotice(error instanceof TypeError ? "Could not cancel the shared order. Try again." : (error as Error).message);
     } finally {
       setGroupPending(false);
     }
@@ -895,7 +1216,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     setCartOpen(false);
     setCart(null);
     setCartEta(null);
-    setPricing({ subtotal: 0, delivery_fee: 0, taxes: 0, total: 0 });
+    setPricing(calculatePricing(0, 0));
     setPreview(null);
     setHighValueChecked(false);
     setSelectedRestaurant(null);
@@ -927,10 +1248,20 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     setAuthError("Your session expired. Log in or continue as a guest to reopen your Genie draft.");
   }
 
+  function stopResponse() {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    voice.stopSpeaking();
+  }
+
   async function sendMessage(textToSend?: string) {
     const content = (textToSend ?? input).trim();
     if (!content || streaming) return;
     voice.stopListening();
+    voice.stopSpeaking();
+
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
 
     const userMsg: UiMessage = { id: `u_${Date.now()}`, role: "user", content };
     const assistantId = `a_${Date.now() + 1}`;
@@ -955,6 +1286,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify({ messages: historyForApi, checkout_id: checkoutId }),
+        signal: controller.signal,
       });
 
       if (res.status === 401) {
@@ -997,19 +1329,16 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
             );
           } else if (ev.type === "cart_update") {
             const c = ev.cart as Cart;
+            cartRef.current = c;
             setCart(c);
-            const sub = c?.subtotal ?? 0;
-            const hasItems = (c?.items?.length ?? 0) > 0;
-            const deliv = hasItems ? (sub >= 399 ? 0 : 29) : 0;
-            const tax = hasItems ? Math.round(sub * 0.05) : 0;
-            setPricing({ subtotal: sub, delivery_fee: deliv, taxes: tax, total: sub + deliv + tax });
+            setPricing(calculatePricing(c?.subtotal ?? 0, c?.items?.length ?? 0));
             setPreview(null);
           } else if (ev.type === "order_update") {
             setActiveOrder(ev.order);
             refreshAll();
           } else if (ev.type === "done") {
             replied = true;
-            voice.speak(ev.reply);
+            voice.speak(ev.reply, assistantId);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -1033,6 +1362,14 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       }
       if (!replied) throw new Error("Genie’s response was interrupted. Check your cart before trying again.");
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setMessages((prev) => prev.map((m) => (
+          m.id === assistantId && !m.content.trim()
+            ? { ...m, content: "Response stopped." }
+            : m
+        )));
+        return;
+      }
       setInput((current) => current.trim() ? current : content);
       const message = err instanceof Error && !(err instanceof TypeError)
         ? err.message : "The connection to Genie was interrupted. Check your cart before trying again.";
@@ -1042,6 +1379,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
         return m;
       }));
     } finally {
+      if (chatAbortRef.current === controller) chatAbortRef.current = null;
       setStreaming(false);
     }
   }
@@ -1097,8 +1435,8 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
           </div>
           <div className="auth-switch" data-mode={authMode}>
             <span className="auth-switch-indicator" aria-hidden="true" />
-            <button type="button" aria-pressed={authMode === "login"} onClick={() => { setAuthMode("login"); setAuthError(""); }}>Log In</button>
-            <button type="button" aria-pressed={authMode === "signup"} onClick={() => { setAuthMode("signup"); setAuthError(""); }}>Sign Up</button>
+            <button type="button" aria-pressed={authMode === "login"} onClick={() => { setAuthMode("login"); setAuthError(""); setAuthSuccess(""); }}>Log In</button>
+            <button type="button" aria-pressed={authMode === "signup"} onClick={() => { setAuthMode("signup"); setAuthError(""); setAuthSuccess(""); }}>Sign Up</button>
           </div>
           <form className="form-fields" onSubmit={handleAuthSubmit}>
             {authMode === "signup" && <label>Full name<input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} placeholder="Name" required /></label>}
@@ -1107,9 +1445,14 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "signup" ? 6 : undefined} />
             {authMode === "login" && <button className="text-button forgot-password" type="button" onClick={() => {
               setRecoveryEmail(email);
+              setRecoveryCodeInput("");
+              setNewPassword("");
+              setConfirmNewPassword("");
               setRecoveryFeedback(null);
+              setAuthSuccess("");
               setRecoveryOpen(true);
             }}>Forgot password?</button>}
+            {authSuccess && <p className="feedback recovery-success" role="status">{authSuccess}</p>}
             {authError && <p className="feedback is-error" role="alert">{authError}</p>}
             <button className="button primary wide" type="submit" disabled={authPending}>{authMode === "signup" ? "Create account" : "Log in"}<ArrowRight size={17} /></button>
           </form>
@@ -1120,13 +1463,19 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
         </section>
       </ShopDialog>}
       {recoveryOpen && <ShopDialog title="Reset your password" close={() => setRecoveryOpen(false)}>
-        {recoveryFeedback?.success ? <p role="status" className="feedback recovery-success">{recoveryFeedback.message}</p> :
-          <form className="form-fields" onSubmit={sendRecoveryEmail}>
-            <p>Enter the email address you use for Twiggy Genie.</p>
-            <label>Account email<input autoComplete="email" type="email" required value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} /></label>
-            {recoveryFeedback && <p className="feedback is-error" role="alert">{recoveryFeedback.message}</p>}
-            <button type="submit" className="button primary wide" disabled={recoveryPending}>{recoveryPending ? "Sending…" : "Send reset link"}</button>
-          </form>}
+        <form className="form-fields" onSubmit={submitRecoveryReset}>
+          <p>Enter your account email, one unused recovery code, and choose a new password.</p>
+          <label>Account email<input autoComplete="email" type="email" required value={recoveryEmail} onChange={(event) => setRecoveryEmail(event.target.value)} /></label>
+          <label>Recovery code<input autoComplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" required value={recoveryCodeInput} onChange={(event) => setRecoveryCodeInput(event.target.value)} /></label>
+          <PasswordField label="New password" value={newPassword} onChange={setNewPassword} autoComplete="new-password" minLength={8} />
+          <PasswordField label="Confirm password" value={confirmNewPassword} onChange={setConfirmNewPassword} autoComplete="new-password" minLength={8} />
+          <p className="recovery-note">
+            Lost your password and all three recovery codes? Automatic recovery is unavailable. Existing accounts without codes must set them up while signed in under Account &amp; preferences.
+          </p>
+          {recoveryFeedback && <p className="feedback is-error" role="alert">{recoveryFeedback.message}</p>}
+          <button type="submit" className="button primary wide" disabled={recoveryPending}>{recoveryPending ? "Updating…" : "Update password"}</button>
+          <button type="button" className="text-button" onClick={() => setRecoveryOpen(false)}>Back to Log In</button>
+        </form>
       </ShopDialog>}
   </>;
 
@@ -1159,6 +1508,10 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     PLACED: "Order placed", ACCEPTED: "Accepted", PREPARING: "Preparing your food", OUT_FOR_DELIVERY: "Out for delivery", DELIVERED: "Delivered", CANCELLED: "Cancelled",
   };
   const navigate = (next: typeof view) => {
+    if (next !== "browse" && searchDockPhase !== "docked") {
+      setFlyPill(null);
+      setSearchDockPhase("docked");
+    }
     setView(next);
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -1179,15 +1532,58 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     if (text) void sendMessage(text);
   };
 
+  const headerShowsSearch = searchDockPhase === "unfolding" || searchDockPhase === "docked";
+  const headerAcceptsSearch = searchDockPhase === "collapsing" || searchDockPhase === "flying";
+
   return (
     <div className="app-shell">
       {authDialogs}
+      {flyPill && (
+        <div
+          aria-hidden="true"
+          className="floating-search-pill"
+          onTransitionEnd={(event) => {
+            if (event.target === event.currentTarget && event.propertyName === "transform" && flyPill.launched) {
+              finishSearchFlight();
+            }
+          }}
+          style={{
+            left: `${flyPill.left}px`,
+            top: `${flyPill.top}px`,
+            transform: flyPill.launched
+              ? `translate3d(${flyPill.dx}px, ${flyPill.dy}px, 0)`
+              : "translate3d(0, 0, 0)",
+          }}
+        >
+          <Search size={18} />
+        </div>
+      )}
       <header className="app-header">
         <div className="header-inner">
           <Brand onHome={goHome} />
           <button type="button" className="location-button" onClick={() => { setLocationFeedback(null); setAreaFilter(""); setLocationOpen(true); }} title={shippingLabel}>
             <MapPin size={19} /><span><b>Deliver to {user.city}</b><small>{shippingLabel}</small></span><ChevronDown size={14} />
           </button>
+          <div
+            ref={headerSearchSlotRef}
+            className={
+              "header-search" +
+              (headerShowsSearch ? " is-docked" : headerAcceptsSearch ? " is-accepting" : " is-hidden") +
+              (searchDockPhase === "unfolding" ? " is-unfolding" : "")
+            }
+          >
+            {headerShowsSearch && (
+              <DishSearch
+                query={searchQuery}
+                dishes={availableDishes}
+                onSearch={(value) => {
+                  setSelectedRestaurant(null);
+                  navigate("browse");
+                  void searchCatalog(value, "");
+                }}
+              />
+            )}
+          </div>
           <nav className="header-nav" aria-label="Main navigation">
             <button type="button" onClick={goHome} aria-current={view === "browse" ? "page" : undefined}>Explore</button>
             {user.isGuest ? <button type="button" onClick={() => openAuth("login")}>Log in</button> :
@@ -1204,24 +1600,45 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
 
       {view === "browse" && <main className="content-wrap browse-page">
         {!selectedRestaurant ? <>
-          <section className="browse-hero">
-            <FoodImage src="/food/hero.webp" priority sizes="(max-width: 1300px) 100vw, 1250px" />
-            <div className="browse-hero-content">
-              <div className="hero-location"><MapPin size={15} /> {user.city}</div>
-              <h1>What are you craving?</h1>
-              <DishSearch query={searchQuery} dishes={availableDishes} onSearch={(value) => void searchCatalog(value, "")} />
-              <button className="hero-genie" type="button" onClick={() => startChat()}><Sparkles size={16} /> Let Genie find your meal <ArrowRight size={15} /></button>
-            </div>
-          </section>
+          <HeroBannerCarousel
+            city={user.city}
+            docked={searchDockPhase === "docked"}
+            groupCode={groupCode}
+            heroSearch={
+              searchDockPhase !== "docked" ? (
+                <div ref={heroSearchSlotRef} className={"hero-search-stage phase-" + searchDockPhase}>
+                  <DishSearch
+                    query={searchQuery}
+                    dishes={availableDishes}
+                    onFocusChange={setHeroSearchFocused}
+                    onDraftChange={setHeroSearchHasDraft}
+                    onSearch={(value) => void searchCatalog(value, "")}
+                  />
+                  <span className="hero-search-orb" aria-hidden="true">
+                    <Search size={18} />
+                  </span>
+                </div>
+              ) : null
+            }
+            onStartChat={() => startChat()}
+            onOpenCart={() => setCartOpen(true)}
+            onBrowseDeals={() => {
+              const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+              document.getElementById("restaurants-heading")?.scrollIntoView({
+                block: "start",
+                behavior: reduceMotion ? "instant" : "smooth",
+              });
+            }}
+          />
 
-          <FoodPicker query={cuisine ? "" : searchQuery} availableDishes={availableDishes} onPick={(title) => {
+          {!searchQuery.trim() && <FoodPicker query={cuisine ? "" : searchQuery} availableDishes={availableDishes} onPick={(title) => {
             const clearing = !cuisine && searchQuery.toLowerCase() === title.toLowerCase();
             void searchCatalog(clearing ? "" : title, "");
             if (!clearing) {
               const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
               document.getElementById("restaurants-heading")?.scrollIntoView({ block: "start", behavior: reduceMotion ? "instant" : "smooth" });
             }
-          }} />
+          }} />}
 
           <section className="restaurant-section" aria-labelledby="restaurants-heading">
             <div className="section-heading restaurant-heading">
@@ -1335,7 +1752,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
         </>}
       </main>}
 
-      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => setGenieOpen(false)}
+      {genieOpen && !user.needsPreferenceSetup && <ShopDialog className="genie-panel" title="Ask Genie" close={() => { stopResponse(); setGenieOpen(false); }}
         headerAction={<button className="icon-button" type="button" aria-label="Read replies aloud" aria-pressed={voice.speakingEnabled}
           onClick={voice.toggleSpeaking}>{voice.speakingEnabled ? <Volume2 size={19} /> : <VolumeX size={19} />}</button>}>
           <section className="chat-card" aria-label="Chat with Genie">
@@ -1351,8 +1768,10 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
                         traces={message.traces}
                         provider={message.provider}
                         streaming={streaming}
+                        isSpeaking={voice.speaking && (voice.speakingId === message.id || (!voice.speakingId && message.id === lastChatMessageId))}
                         canQuickConfirm={!user.isGuest && Boolean(message.checkout_id && message.id === lastChatMessageId)}
                         onQuickConfirm={() => void sendMessage("yes")}
+                        onStopSpeaking={voice.stopSpeaking}
                         onOpenOrders={() => {
                           setGenieOpen(false);
                           navigate("orders");
@@ -1375,8 +1794,14 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               {user.isGuest && <div className="chat-voice-status">
                 <button type="button" className="text-button" onClick={requestAccountForCheckout}>Log in to order</button>
               </div>}
-              {(voice.listening || voice.feedback) && <div className="chat-voice-status">
-                <p role="status">{voice.settingUp ? "Setting up on-device dictation…" : voice.listening ? "Listening… Tap mic to stop" : voice.feedback}</p>
+              {(voice.listening || voice.speaking || voice.feedback) && <div className="chat-voice-status">
+                <p role="status">{voice.settingUp ? "Setting up on-device dictation…" : voice.listening ? "Listening… Tap mic to stop" : voice.speaking ? "Speaking reply…" : voice.feedback}</p>
+                {voice.speaking && !voice.listening && (
+                  <button type="button" className="genie-stop-speaking-btn" aria-label="Stop speaking" onClick={voice.stopSpeaking}>
+                    <Square size={11} fill="currentColor" />
+                    <span>Stop</span>
+                  </button>
+                )}
                 {voice.localAction && <button className="text-button" type="button" disabled={voice.settingUp} onClick={() => void voice.enableLocalDictation()}>
                   {voice.localAction === "install" ? "Set up on-device dictation" : "Use on-device dictation"}
                 </button>}
@@ -1387,7 +1812,11 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
                   {voice.listening ? <MicOff size={18} /> : <Mic size={18} />}
                 </button>
                 <input value={input} onChange={(event) => setInput(event.target.value)} aria-label="Message Genie" placeholder="Ask Genie what’s good nearby…" />
-                <button type="submit" className="button primary" aria-label="Send message" disabled={streaming || !input.trim()}><Send size={18} /></button>
+                {streaming ? (
+                  <button type="button" className="button primary" aria-label="Stop response" onClick={stopResponse}><Square size={16} fill="currentColor" /></button>
+                ) : (
+                  <button type="submit" className="button primary" aria-label="Send message" disabled={!input.trim()}><Send size={18} /></button>
+                )}
               </form>
             </div>
           </section>
@@ -1439,7 +1868,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               <button type="button" aria-label={"Add one " + item.dish_name} disabled={item.quantity >= 50} onClick={() => void manualQty(item.dish_id, item.quantity + 1)}><Plus size={15} /></button></div>
           </div>)}</div>
           <div className="delivery-address"><MapPin size={19} /><div><b>Delivery to {user.city}</b><p>{shippingLabel}</p></div></div>
-          <div className="bill"><h3>Bill details</h3><dl><div><dt>Item subtotal</dt><dd>{orderMoney(pricing.subtotal)}</dd></div><div><dt>Delivery fee</dt><dd>{orderMoney(pricing.delivery_fee)}</dd></div><div><dt>Taxes</dt><dd>{orderMoney(pricing.taxes)}</dd></div><div><dt>To pay</dt><dd>{orderMoney(preview?.total ?? pricing.total)}</dd></div></dl></div>
+          <div className="bill"><h3>Bill details</h3><dl><div><dt>Item subtotal</dt><dd>{orderMoney(pricing.subtotal)}</dd></div><DeliveryFeeRows subtotal={pricing.subtotal} deliveryFee={pricing.delivery_fee} /><div><dt>Taxes</dt><dd>{orderMoney(pricing.taxes)}</dd></div><div><dt>To pay</dt><dd>{orderMoney(preview?.total ?? pricing.total)}</dd></div></dl></div>
           {user.isGuest ? <button type="button" className="button primary wide" onClick={requestAccountForCheckout}>Log in to checkout <ArrowRight size={17} /></button>
             : preview ? <><div className="checkout-ready"><CheckCircle2 size={18} /> Ready to place your order</div>
             {preview.warnings.map((warning) => <p className="feedback" key={warning}>{warning}</p>)}
@@ -1455,6 +1884,7 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
               <a href={"/group/" + groupCode} target="_blank" rel="noreferrer">Open shared order</a>
               <button className="text-button" type="button" disabled={groupPending} onClick={() => void syncGroupCart()}>{groupPending ? "Syncing…" : "Sync to cart"}</button>
               <button className="text-button" type="button" disabled={groupPending} onClick={() => void createGroupLink()}>New group</button>
+              <button className="text-button" type="button" disabled={groupPending} onClick={() => void cancelGroupLink()}>Cancel shared order</button>
             </div>
             {manualInvite && <input className="group-invite-url" aria-label="Invite link" readOnly value={manualInvite} onFocus={(event) => event.currentTarget.select()} />}
           </> : <button className="text-button" type="button" disabled={groupPending} onClick={() => void createGroupLink()}>{groupPending ? "Creating link…" : "Start a shared order"}</button>}
@@ -1544,19 +1974,70 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
         </form>
       </ShopDialog>}
 
-      {preferencesOpen && <ShopDialog title="Account & preferences" close={() => setPreferencesOpen(false)}>
+      {preferencesOpen && <ShopDialog title="Account & preferences" close={() => { setRegenPassword(""); setRegenError(""); setPreferencesOpen(false); }}>
         <div className="profile-summary"><span className="profile-avatar">{user.name.charAt(0).toUpperCase()}</span><div><b>{user.name}</b>{!user.isEvalUser && <p>{user.email}</p>}</div></div>
         <form onSubmit={(event) => { event.preventDefault(); void saveProfileSettings({ city, diet, allergens, budget, street: street.trim() || undefined, lat: pendingCoords?.lat, lng: pendingCoords?.lng }); }} className="form-fields">
           {profileFields()}
           <button className="button primary wide" type="submit" disabled={setupPending}>Save preferences</button>
         </form>
+        {!user.isGuest && !user.isEvalUser && (
+          <section className="recovery-settings" aria-labelledby="recovery-settings-heading">
+            <div className="recovery-settings-head">
+              <KeyRound size={17} />
+              <div>
+                <h3 id="recovery-settings-heading">Recovery codes</h3>
+                <p>
+                  {user.recoveryCodesCount && user.recoveryCodesCount > 0
+                    ? `${user.recoveryCodesCount} of 3 unused recovery codes active.`
+                    : "No recovery codes generated yet. Set up 3 one-time codes to recover your account if you forget your password."}
+                </p>
+              </div>
+            </div>
+            <p className="recovery-note">Generating a new set replaces and invalidates all previous recovery codes.</p>
+            <form className="form-fields" onSubmit={regenerateRecoveryCodes}>
+              <PasswordField
+                label="Confirm current password"
+                value={regenPassword}
+                onChange={setRegenPassword}
+                autoComplete="current-password"
+              />
+              {regenError && <p className="feedback is-error" role="alert">{regenError}</p>}
+              <button type="submit" className="button secondary wide" disabled={regenPending}>
+                {regenPending ? "Generating…" : "Generate 3 new recovery codes"}
+              </button>
+            </form>
+          </section>
+        )}
         {statusNotice && <p role="status" className="feedback">{statusNotice}</p>}
         <div className="account-actions">
           <button type="button" className="button secondary" onClick={() => void copyMcpToken()}><Copy size={16} /> {copiedToken ? "Copied" : "Copy MCP token"}</button>
           <button type="button" className="button secondary" onClick={() => void handleLogout()}><LogOut size={16} /> Sign out</button>
         </div>
       </ShopDialog>}
-      {user.needsPreferenceSetup && <ShopDialog className="preferences-setup-dialog" title="Set up delivery preferences">
+      {issuedRecoveryCodes && <ShopDialog className="recovery-codes-dialog" title="Save your recovery codes" close={acknowledgeRecoveryCodes}>
+        <div className="recovery-codes-box">
+          <p>
+            Save these three recovery codes somewhere safe. Each code can be used once to reset a forgotten password, and this is the only time we will show them.
+          </p>
+          <ol className="recovery-code-list">
+            {issuedRecoveryCodes.map((code) => (
+              <li key={code}><code>{code}</code></li>
+            ))}
+          </ol>
+          <div className="recovery-code-actions">
+            <button type="button" className="button secondary" onClick={() => void copyRecoveryCodes()}>
+              {recoveryCodesCopied ? <Check size={16} /> : <Copy size={16} />} {recoveryCodesCopied ? "Copied" : "Copy codes"}
+            </button>
+            <button type="button" className="button secondary" onClick={downloadRecoveryCodes}>
+              <Download size={16} /> Download .txt
+            </button>
+          </div>
+          <button type="button" className="button primary wide" onClick={acknowledgeRecoveryCodes}>
+            I&apos;ve saved these codes
+          </button>
+        </div>
+      </ShopDialog>}
+      {user.needsPreferenceSetup && !issuedRecoveryCodes && <ShopDialog className="preferences-setup-dialog" title="Set up delivery preferences">
         <p className="preferences-setup-intro">Add your address and tell us what you can eat. You can change these anytime in your account.</p>
         <form className="form-fields" onSubmit={(event) => {
           event.preventDefault();

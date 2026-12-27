@@ -1,94 +1,320 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { POST as signup } from "@/app/api/auth/signup/route";
-import { GET as getProfile, PATCH as updateProfile } from "@/app/api/profile/route";
-import { POST as sendRecovery } from "@/app/api/auth/forgot-password/route";
-import { POST as finishRecovery } from "@/app/api/auth/reset-password/route";
 import { POST as login } from "@/app/api/auth/login/route";
-import { createMemoryStoreForTest } from "@/lib/db";
-import { requestPasswordReset, resetPassword } from "@/lib/password-recovery";
-import { authenticateRequest, createEvalOrSignupUser, publicUserView } from "@/lib/request-auth";
-import { verifyPassword } from "@/lib/auth";
+import { POST as resetPasswordRoute } from "@/app/api/auth/reset-password/route";
+import { POST as regenerateCodesRoute } from "@/app/api/auth/recovery-codes/route";
+import { GET as getProfile, PATCH as updateProfile } from "@/app/api/profile/route";
+import { hashPassword } from "@/lib/auth";
+import { getStore } from "@/lib/db";
+import {
+  INVALID_RECOVERY_MESSAGE,
+  normalizeRecoveryCode,
+  RECOVERY_MAX_ATTEMPTS_PER_ACCOUNT,
+  RECOVERY_MAX_ATTEMPTS_PER_IP,
+} from "@/lib/password-recovery";
+import { createEvalOrSignupUser, publicUserView } from "@/lib/request-auth";
 
-const emailConfig = { apiKey: "fake-test-key", from: "Twiggy <sender@example.test>", origin: "https://example.test" };
-const address = "tester@example.test";
-const originalPassword = "initial-password-test";
-const replacement = "replacement-password-test";
-const jsonRequest = (path: string, method: string, body?: unknown, token?: string) => new Request("http://localhost" + path, {
-  method,
-  headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-  body: body ? JSON.stringify(body) : undefined,
-});
+const originalPassword = "correct-horse-battery";
+const replacement = "another-long-secret";
+
+function jsonRequest(pathname: string, method: string, body?: unknown, token?: string, clientIp = "198.51.100.10") {
+  const headers = new Headers();
+  headers.set("x-forwarded-for", clientIp);
+  if (body !== undefined) headers.set("Content-Type", "application/json");
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  return new Request(`http://localhost${pathname}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
 
 afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-  vi.useRealTimers();
+  delete process.env.NEXT_PUBLIC_APP_URL;
 });
 
-describe("password recovery", () => {
-  async function fixture() {
-    const store = createMemoryStoreForTest();
-    const { user, token } = await createEvalOrSignupUser(store, { email: address, password: originalPassword });
-    const fetchMail = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMail);
-    const link = () => {
-      const mail = JSON.parse(String(fetchMail.mock.calls[0]?.[1]?.body));
-      const url = new URL(mail.text.split("\n\n")[1]);
-      expect(url.pathname).toBe("/reset-password");
-      expect(url.origin).toBe(emailConfig.origin);
-      return new URLSearchParams(url.hash.slice(1)).get("token")!;
+describe("recovery-code account recovery", () => {
+  it("removes legacy email-link and nickname recovery route handlers", () => {
+    const root = process.cwd();
+    expect(fs.existsSync(path.join(root, "src/app/api/auth/forgot-password/route.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "src/app/api/auth/recovery/verify/route.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "src/app/api/auth/recovery/reset/route.ts"))).toBe(false);
+  });
+
+  it("issues 3 unique high-entropy codes at signup, stores only hashes, and hides hashes from /api/profile", async () => {
+    const email = `signup-${Date.now()}-${Math.random()}@example.test`;
+    const res = await signup(jsonRequest("/api/auth/signup", "POST", {
+      email,
+      password: originalPassword,
+      name: "Priya Sharma",
+    }));
+    expect(res.status).toBe(201);
+    const data = await res.json();
+
+    expect(Array.isArray(data.recoveryCodes)).toBe(true);
+    expect(data.recoveryCodes).toHaveLength(3);
+    expect(new Set(data.recoveryCodes).size).toBe(3);
+
+    // 28 chars from 32-char unambiguous alphabet = 140 bits (>= 128 bits)
+    for (const code of data.recoveryCodes as string[]) {
+      const normalized = normalizeRecoveryCode(code);
+      expect(normalized).toMatch(/^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{28}$/);
+    }
+
+    expect(data.user).not.toHaveProperty("recoveryCodeHashes");
+    expect(data.user).not.toHaveProperty("recoveryCodeHash");
+    expect(data.user).not.toHaveProperty("passwordReset");
+    expect(data.user).not.toHaveProperty("passwordHash");
+    expect(data.user.recoveryCodesCount).toBe(3);
+
+    const store = getStore();
+    const stored = await store.getUserByEmail(email);
+    expect(stored?.recoveryCodeHashes).toHaveLength(3);
+    for (const code of data.recoveryCodes as string[]) {
+      expect(stored?.recoveryCodeHashes).not.toContain(code);
+      expect(stored?.recoveryCodeHashes).not.toContain(normalizeRecoveryCode(code));
+    }
+
+    const profileRes = await getProfile(jsonRequest("/api/profile", "GET", undefined, data.token));
+    expect(profileRes.status).toBe(200);
+    const profileJson = await profileRes.json();
+    expect(profileJson.user).not.toHaveProperty("recoveryCodeHashes");
+    expect(profileJson.user).not.toHaveProperty("recoveryCodeHash");
+    expect(profileJson.user).not.toHaveProperty("passwordReset");
+    expect(profileJson.user).not.toHaveProperty("passwordHash");
+    expect(profileJson.user.recoveryCodesCount).toBe(3);
+  });
+
+  it("resets password once per code, revokes sessions, preserves unused codes, and prevents reuse", async () => {
+    const email = `reset-${Date.now()}-${Math.random()}@example.test`;
+    const signupRes = await signup(jsonRequest("/api/auth/signup", "POST", {
+      email,
+      password: originalPassword,
+    }));
+    const { token: oldToken, recoveryCodes } = await signupRes.json() as {
+      token: string;
+      recoveryCodes: string[];
     };
-    return { store, user, token, fetchMail, link };
-  }
 
-  it("stores a digest, allows one redemption, and revokes the old session", async () => {
-    const { store, user, token, link } = await fixture();
-    await requestPasswordReset(store, address, emailConfig);
-    const secret = link();
-    const stored = (await store.getUserById(user.id))!;
-    expect(JSON.stringify(stored)).not.toContain(secret.split(".")[1]);
-    expect(publicUserView(stored)).not.toHaveProperty("passwordReset");
-    const results = await Promise.all([resetPassword(store, secret, replacement), resetPassword(store, secret, replacement)]);
-    expect(results.sort()).toEqual([false, true]);
-    const refreshed = (await store.getUserById(user.id))!;
-    expect(verifyPassword(replacement, refreshed.passwordHash!)).toBe(true);
-    expect(verifyPassword(originalPassword, refreshed.passwordHash!)).toBe(false);
-    expect(await authenticateRequest(jsonRequest("/api/profile", "GET", undefined, token), store)).toBeNull();
+    // Unknown email vs bad code share identical error message & 401 status
+    const unknownRes = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: `missing-${Date.now()}@example.test`,
+      recoveryCode: recoveryCodes[0],
+      password: replacement,
+    }, undefined, "198.51.100.11"));
+    const wrongCodeRes = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email,
+      recoveryCode: "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG",
+      password: replacement,
+    }, undefined, "198.51.100.12"));
+    expect(unknownRes.status).toBe(401);
+    expect(wrongCodeRes.status).toBe(401);
+    expect((await unknownRes.json()).error).toBe(INVALID_RECOVERY_MESSAGE);
+    expect((await wrongCodeRes.json()).error).toBe(INVALID_RECOVERY_MESSAGE);
+
+    // Format tolerance: lowercase & spaces still work
+    const formattedCode = `  ${recoveryCodes[0].toLowerCase().replaceAll("-", " ")} `;
+    const resetOk = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email,
+      recoveryCode: formattedCode,
+      password: replacement,
+    }, undefined, "198.51.100.13"));
+    expect(resetOk.status).toBe(200);
+    expect(resetOk.headers.get("set-cookie")).toContain("Max-Age=0");
+
+    // Old session revoked, old password fails, new password works
+    expect((await getProfile(jsonRequest("/api/profile", "GET", undefined, oldToken))).status).toBe(401);
+    expect((await login(jsonRequest("/api/auth/login", "POST", { email, password: originalPassword }))).status).toBe(401);
+    const loginNew = await login(jsonRequest("/api/auth/login", "POST", { email, password: replacement }));
+    expect(loginNew.status).toBe(200);
+    const { user: loggedInUser } = await loginNew.json();
+    expect(loggedInUser.recoveryCodesCount).toBe(2);
+
+    // Code reuse rejected
+    const reused = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email,
+      recoveryCode: recoveryCodes[0],
+      password: "third-password-123",
+    }, undefined, "198.51.100.14"));
+    expect(reused.status).toBe(401);
+    expect((await reused.json()).error).toBe(INVALID_RECOVERY_MESSAGE);
+
+    // Unused code #2 still works
+    const resetSecond = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email,
+      recoveryCode: recoveryCodes[1],
+      password: "third-password-123",
+    }, undefined, "198.51.100.15"));
+    expect(resetSecond.status).toBe(200);
   });
 
-  it("ignores accounts without a password and throttles repeated requests", async () => {
-    const { store, fetchMail } = await fixture();
-    await createEvalOrSignupUser(store, { email: "demo@example.test", isEvalUser: true });
-    await requestPasswordReset(store, "unknown@example.test", emailConfig);
-    await requestPasswordReset(store, "demo@example.test", emailConfig);
-    await Promise.all([requestPasswordReset(store, address, emailConfig), requestPasswordReset(store, address, emailConfig)]);
-    expect(fetchMail).toHaveBeenCalledTimes(1);
+  it("allows only one reset when two concurrent requests redeem the same code", async () => {
+    const email = `concurrent-${Date.now()}-${Math.random()}@example.test`;
+    const signupRes = await signup(jsonRequest("/api/auth/signup", "POST", {
+      email,
+      password: originalPassword,
+    }));
+    const { recoveryCodes } = await signupRes.json() as { recoveryCodes: string[] };
+
+    const [first, second] = await Promise.all([
+      resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+        email,
+        recoveryCode: recoveryCodes[0],
+        password: replacement,
+      }, undefined, "198.51.100.21")),
+      resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+        email,
+        recoveryCode: recoveryCodes[0],
+        password: "second-winner-pass",
+      }, undefined, "198.51.100.22")),
+    ]);
+
+    const statuses = [first.status, second.status].sort();
+    expect(statuses).toEqual([200, 401]);
+
+    // Remaining unused code still valid
+    const profileStoreUser = await getStore().getUserByEmail(email);
+    expect(profileStoreUser?.recoveryCodeHashes).toHaveLength(2);
+    const resetUnused = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email,
+      recoveryCode: recoveryCodes[2],
+      password: "final-valid-pass",
+    }, undefined, "198.51.100.23"));
+    expect(resetUnused.status).toBe(200);
   });
 
-  it("rejects an expired token", async () => {
-    vi.useFakeTimers();
-    const { store, link } = await fixture();
-    await requestPasswordReset(store, address, emailConfig);
-    vi.setSystemTime(Date.now() + 30 * 60_000);
-    expect(await resetPassword(store, link(), replacement)).toBe(false);
+  it("enforces persistent rate limiting per account and per IP", async () => {
+    const accountEmail = `rate-acct-${Date.now()}-${Math.random()}@example.test`;
+    await signup(jsonRequest("/api/auth/signup", "POST", {
+      email: accountEmail,
+      password: originalPassword,
+    }));
+
+    // Per-account limit across distinct IPs
+    for (let i = 0; i < RECOVERY_MAX_ATTEMPTS_PER_ACCOUNT; i++) {
+      const attempt = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+        email: accountEmail,
+        recoveryCode: "WRONG-CODE-1111",
+        password: replacement,
+      }, undefined, `203.0.113.${i + 1}`));
+      expect(attempt.status).toBe(401);
+    }
+    const blockedAccount = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: accountEmail,
+      recoveryCode: "WRONG-CODE-1111",
+      password: replacement,
+    }, undefined, "203.0.113.99"));
+    expect(blockedAccount.status).toBe(429);
+    expect(blockedAccount.headers.get("retry-after")).toBeTruthy();
+
+    // Per-IP limit across distinct emails
+    const spamIp = "192.0.2.77";
+    for (let i = 0; i < RECOVERY_MAX_ATTEMPTS_PER_IP; i++) {
+      const attempt = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+        email: `spray-${i}-${Date.now()}@example.test`,
+        recoveryCode: "WRONG-CODE-2222",
+        password: replacement,
+      }, undefined, spamIp));
+      expect(attempt.status).toBe(401);
+    }
+    const blockedIp = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: `spray-final-${Date.now()}@example.test`,
+      recoveryCode: "WRONG-CODE-2222",
+      password: replacement,
+    }, undefined, spamIp));
+    expect(blockedIp.status).toBe(429);
   });
 
-  it("lets the user retry when the provider rejects the email", async () => {
-    const { store, user, fetchMail } = await fixture();
-    fetchMail.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await expect(requestPasswordReset(store, address, emailConfig)).rejects.toThrow();
-    expect((await store.getUserById(user.id))?.passwordReset).toBeUndefined();
-    await requestPasswordReset(store, address, emailConfig);
-    expect(fetchMail).toHaveBeenCalledTimes(2);
+  it("lets existing signed-in users enroll/regenerate codes after password confirmation and invalidates old codes", async () => {
+    const store = getStore();
+    const legacyEmail = `legacy-${Date.now()}-${Math.random()}@example.test`;
+
+    // Simulate a legacy DB record that predates recoveryCodeHashes and retains legacy recovery fields untouched
+    const legacyUser = {
+      id: `usr_legacy_${Date.now()}`,
+      email: legacyEmail,
+      name: "Legacy User",
+      passwordHash: hashPassword(originalPassword),
+      recoveryCodeHash: hashPassword("chintu"),
+      passwordReset: { tokenHash: "legacy-token-hash", expiresAt: Date.now() + 60_000, requestedAt: Date.now() },
+      diet: "veg" as const,
+      allergens: [],
+      city: "Bengaluru",
+      budget: 500,
+      address: { label: "Home", street: "12th Main", city: "Bengaluru", lat: 12.9716, lng: 77.5946 },
+      preferences: { favorite_cuisines: [], favorite_restaurants: [], recent_dish_ids: [] },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    await store.createUser(legacyUser as Parameters<typeof store.createUser>[0]);
+
+    // Legacy fields are stripped from public profile even if still present on DB document
+    const publicLegacy = publicUserView(legacyUser as Parameters<typeof publicUserView>[0]);
+    expect(publicLegacy).not.toHaveProperty("recoveryCodeHash");
+    expect(publicLegacy).not.toHaveProperty("passwordReset");
+    expect(publicLegacy.recoveryCodesCount).toBe(0);
+
+    // Log in as existing legacy user
+    const loginRes = await login(jsonRequest("/api/auth/login", "POST", {
+      email: legacyEmail,
+      password: originalPassword,
+    }));
+    expect(loginRes.status).toBe(200);
+    const { token } = await loginRes.json();
+
+    // Legacy nickname rejected as recovery code
+    const legacyResetAttempt = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: legacyEmail,
+      recoveryCode: "chintu",
+      password: replacement,
+    }, undefined, "198.51.100.51"));
+    expect(legacyResetAttempt.status).toBe(401);
+
+    // Regeneration requires valid current password
+    const wrongPass = await regenerateCodesRoute(jsonRequest("/api/auth/recovery-codes", "POST", {
+      currentPassword: "wrong-password",
+    }, token));
+    expect(wrongPass.status).toBe(401);
+
+    // Valid regeneration issues 3 codes for legacy user
+    const regen1 = await regenerateCodesRoute(jsonRequest("/api/auth/recovery-codes", "POST", {
+      currentPassword: originalPassword,
+    }, token));
+    expect(regen1.status).toBe(200);
+    const { recoveryCodes: firstSet } = await regen1.json() as { recoveryCodes: string[] };
+    expect(firstSet).toHaveLength(3);
+
+    // Replacing set invalidates all previous codes
+    const regen2 = await regenerateCodesRoute(jsonRequest("/api/auth/recovery-codes", "POST", {
+      currentPassword: originalPassword,
+    }, token));
+    expect(regen2.status).toBe(200);
+    const { recoveryCodes: secondSet } = await regen2.json() as { recoveryCodes: string[] };
+    expect(secondSet).toHaveLength(3);
+    expect(secondSet[0]).not.toBe(firstSet[0]);
+
+    const oldCodeRejected = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: legacyEmail,
+      recoveryCode: firstSet[0],
+      password: replacement,
+    }, undefined, "198.51.100.52"));
+    expect(oldCodeRejected.status).toBe(401);
+
+    const newCodeWorks = await resetPasswordRoute(jsonRequest("/api/auth/reset-password", "POST", {
+      email: legacyEmail,
+      recoveryCode: secondSet[0],
+      password: replacement,
+    }, undefined, "198.51.100.53"));
+    expect(newCodeWorks.status).toBe(200);
   });
 
-  it("reports missing email configuration without returning a reset link", async () => {
-    vi.stubEnv("RESEND_API_KEY", "");
-    const response = await sendRecovery(jsonRequest("/api/auth/forgot-password", "POST", { email: address }));
-    expect(response.status).toBe(503);
-    expect(await response.json()).not.toHaveProperty("token");
-    const short = await finishRecovery(jsonRequest("/api/auth/reset-password", "POST", { token: "invalid", password: "short" }));
-    expect(short.status).toBe(400);
+  it("never exposes recovery hashes for eval users either", async () => {
+    const store = getStore();
+    const { user } = await createEvalOrSignupUser(store, { email: "eval@example.test", isEvalUser: true });
+    expect(user.recoveryCodeHashes).toBeUndefined();
+    expect(publicUserView(user).recoveryCodesCount).toBe(0);
   });
 });
 
@@ -113,4 +339,3 @@ describe("post-sign-up preference setup", () => {
     } });
   });
 });
-

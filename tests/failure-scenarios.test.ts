@@ -6,9 +6,10 @@ import { GET as viewCart, PATCH as updateCart, POST as addCart } from "@/app/api
 import { POST as signup } from "@/app/api/auth/signup/route";
 import { POST as login } from "@/app/api/auth/login/route";
 import { POST as chat } from "@/app/api/chat/route";
+import { POST as issueGuest } from "@/app/api/auth/guest/route";
 import { POST as issueToken } from "@/app/api/eval/token/route";
 import { POST as createGroup } from "@/app/api/group/route";
-import { GET as viewGroup, POST as changeGroup } from "@/app/api/group/[code]/route";
+import { DELETE as deleteGroup, GET as viewGroup, POST as changeGroup } from "@/app/api/group/[code]/route";
 import { GET as streamOrder } from "@/app/api/orders/[id]/stream/route";
 import { GET as getOrder } from "@/app/api/orders/[id]/route";
 import { GET as listOrders, POST as placeOrder } from "@/app/api/orders/route";
@@ -81,7 +82,7 @@ describe("API failure and recovery cases", () => {
   it("lets a guest build a cart but requires an account for checkout across API, Genie, and MCP", async () => {
     const store = getStore();
     const { food } = await testMenu();
-    const guestResponse = await issueToken(request("/api/eval/token", "POST", undefined, {
+    const guestResponse = await issueGuest(request("/api/auth/guest", "POST", undefined, {
       diet: "nonveg", city: "Chennai",
     }));
     const guest = await guestResponse.json();
@@ -264,6 +265,15 @@ describe("shared checkout failure cases", () => {
     expect(await (await post({ action: "sync_to_host_cart" }, token)).json()).toMatchObject({
       cart: { items: [{ quantity: 40 }] },
     });
+  });
+
+  it("allows only the host to cancel a shared order and returns 404 afterward", async () => {
+    const { token, path, context } = await groupFixture();
+    const { token: otherToken } = await testUser();
+    expect((await deleteGroup(request(path, "DELETE"), context)).status).toBe(401);
+    expect((await deleteGroup(request(path, "DELETE", otherToken), context)).status).toBe(403);
+    expect((await deleteGroup(request(path, "DELETE", token), context)).status).toBe(200);
+    expect((await viewGroup(request(path), context)).status).toBe(404);
   });
 });
 

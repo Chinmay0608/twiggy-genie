@@ -1,17 +1,47 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getStore } from "@/lib/db";
-import { resetPassword } from "@/lib/password-recovery";
+import { attemptPasswordResetWithRecoveryCode, extractClientIp } from "@/lib/password-recovery";
 
-const payloadSchema = z.object({ token: z.string().max(100), password: z.string().min(8).max(128) });
+const ResetPasswordSchema = z.object({
+  email: z.string().trim().email().max(254),
+  recoveryCode: z.string().trim().min(1).max(128),
+  password: z.string().min(8).max(128),
+});
 
-export async function POST(request: Request) {
-  const payload = payloadSchema.safeParse(await request.json().catch(() => null));
-  if (!payload.success) return NextResponse.json({ error: "Enter a new password of 8 to 128 characters." }, { status: 400 });
-  const updated = await resetPassword(getStore(), payload.data.token, payload.data.password);
-  if (!updated) return NextResponse.json({ error: "This reset link is invalid or expired. Request a new one." }, { status: 400 });
+export async function POST(req: Request) {
+  try {
+    const body = await req.json().catch(() => null);
+    const parsed = ResetPasswordSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Enter your email, a recovery code, and a password with at least 8 characters." },
+        { status: 400 },
+      );
+    }
 
-  const response = NextResponse.json({ ok: true });
-  response.cookies.set("twiggy_token", "", { httpOnly: true, sameSite: "lax", path: "/", maxAge: 0 });
-  return response;
+    const store = await getStore();
+    const result = await attemptPasswordResetWithRecoveryCode(store, {
+      email: parsed.data.email,
+      recoveryCode: parsed.data.recoveryCode,
+      password: parsed.data.password,
+      clientIp: extractClientIp(req),
+    });
+
+    if (!result.ok) {
+      return NextResponse.json(
+        { error: result.error },
+        {
+          status: result.status,
+          headers: result.status === 429 ? { "Retry-After": String(result.retryAfterSec) } : undefined,
+        },
+      );
+    }
+
+    const res = NextResponse.json({ ok: true });
+    res.cookies.set("twiggy_token", "", { httpOnly: true, sameSite: "lax", path: "/", maxAge: 0 });
+    return res;
+  } catch (err) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+  }
 }

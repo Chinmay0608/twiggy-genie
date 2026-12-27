@@ -31,8 +31,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Email already registered" }, { status: 409 });
     }
 
-    const { user, token } = await createEvalOrSignupUser(store, { ...parsed.data, needsPreferenceSetup: true });
-    const res = NextResponse.json({ token, user: publicUserView(user) }, { status: 201 });
+    const { user, token, recoveryCodes } = await createEvalOrSignupUser(store, {
+      ...parsed.data,
+      needsPreferenceSetup: true,
+    });
+    const res = NextResponse.json(
+      { token, user: publicUserView(user), recoveryCodes },
+      { status: 201, headers: { "Cache-Control": "no-store" } },
+    );
     res.cookies.set("twiggy_token", token, {
       httpOnly: true,
       sameSite: "lax",

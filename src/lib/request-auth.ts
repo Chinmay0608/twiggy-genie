@@ -5,6 +5,7 @@ import { CommerceError } from "./commerce";
 import { getStore, type TwiggyStore } from "./db";
 import { defaultCoordsForCity, normalizeCity } from "./geo";
 import { normalizeAllergenList, normalizeDiet } from "./guardrails";
+import { generateRecoveryCodes } from "./password-recovery";
 import type { DietType, UserAddress, UserProfile } from "./types";
 
 export function jsonError(err: unknown, fallback = "Internal server error", logPrefix = "[api]") {
@@ -38,11 +39,16 @@ export async function authenticateRequest(
 }
 
 export function publicUserView(user: UserProfile) {
-  const profile = { ...user, isGuest: !user.passwordHash };
-  delete profile.passwordHash;
-  delete profile.passwordReset;
-  delete profile.sessionVersion;
-  return profile;
+  const { passwordHash, recoveryCodeHashes, ...safe } = user as UserProfile & Record<string, unknown>;
+  delete safe.recoveryCodeHash;
+  delete safe.passwordReset;
+  delete safe.sessionVersion;
+  delete safe.isMcpEvaluator;
+  return {
+    ...safe,
+    isGuest: !passwordHash,
+    recoveryCodesCount: Array.isArray(recoveryCodeHashes) ? recoveryCodeHashes.length : 0,
+  };
 }
 
 export async function createEvalOrSignupUser(
@@ -57,9 +63,10 @@ export async function createEvalOrSignupUser(
     budget?: number;
     street?: string;
     isEvalUser?: boolean;
+    isMcpEvaluator?: boolean;
     needsPreferenceSetup?: boolean;
   },
-): Promise<{ user: UserProfile; token: string }> {
+): Promise<{ user: UserProfile; token: string; recoveryCodes: string[] }> {
   const id = `usr_${crypto.randomBytes(10).toString("hex")}`;
   const city = normalizeCity(input.city || "Bengaluru");
   const coords = defaultCoordsForCity(city);
@@ -67,6 +74,7 @@ export async function createEvalOrSignupUser(
   const allergens = normalizeAllergenList(Array.isArray(input.allergens) ? input.allergens : []);
   const budget = typeof input.budget === "number" && input.budget > 0 ? Math.round(input.budget) : 500;
   const nowIso = new Date().toISOString();
+  const recovery = input.password && !input.isEvalUser ? generateRecoveryCodes() : { codes: [], hashes: [] };
 
   const address: UserAddress = {
     label: "Home",
@@ -81,6 +89,7 @@ export async function createEvalOrSignupUser(
     email: (input.email || `${id}@eval.twiggy.local`).trim().toLowerCase(),
     name: input.name?.trim() || (input.isEvalUser ? "Eval User" : "Twiggy Foodie"),
     passwordHash: input.password ? hashPassword(input.password) : undefined,
+    ...(recovery.hashes.length > 0 && { recoveryCodeHashes: recovery.hashes }),
     diet,
     allergens,
     city,
@@ -92,6 +101,7 @@ export async function createEvalOrSignupUser(
       recent_dish_ids: [],
     },
     isEvalUser: Boolean(input.isEvalUser),
+    ...(input.isMcpEvaluator && { isMcpEvaluator: true }),
     ...(input.needsPreferenceSetup && { needsPreferenceSetup: true }),
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -99,5 +109,5 @@ export async function createEvalOrSignupUser(
 
   await store.createUser(user);
   const token = signToken(user.id);
-  return { user, token };
+  return { user, token, recoveryCodes: recovery.codes };
 }
