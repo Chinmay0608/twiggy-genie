@@ -556,5 +556,6 @@ describe("Genie conversation follow-ups", () => {
     expect(picked.traces.map((trace) => trace.tool)).toContain("add_to_cart");
     const cart = await store.getCart(user.id);
     expect(cart.items.length).toBeGreaterThan(0);
+    expect(calculatePricing(cart.subtotal, cart.items.length).total).toBeLessThanOrEqual(350);
   });
 });

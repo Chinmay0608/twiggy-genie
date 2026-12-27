@@ -284,10 +284,12 @@ For an order for several people, choose about one main item per person unless as
 
 const BUDGET_AMOUNT = /\b(?:under|below|within|up to|budget(?:\s+(?:of|is))?)\s*[:=]?\s*(?:inr|rs\.?|₹)?\s*(\d[\d,]*)(?![\d,]|\s*(?:min|minute|hour|people|persons?))/i;
 
+const FOLLOW_UP_REFERENCE = /\b(?:make it|change|swap|replace|remove|double|another|suggestions?|recommendations?|options?|choices?|picks?|fastest|quickest|cheapest|first|second|third|that|this|these|those|one)\b/i;
+
 function requestedMaxTotal(messages: ChatTurnMessage[]) {
   const last = messages.at(-1)?.content ?? "";
-  const isCartEdit = /\b(?:make it|change|swap|replace|remove|double)\b/i.test(last);
-  const turns = isCartEdit ? messages.filter((message) => message.role === "user").reverse() : [{ content: last }];
+  const isFollowUp = FOLLOW_UP_REFERENCE.test(last);
+  const turns = isFollowUp ? messages.filter((message) => message.role === "user").reverse() : [{ content: last }];
   for (const turn of turns) {
     const price = BUDGET_AMOUNT.exec(turn.content);
     const currencyBudget = /(?:₹|\binr\b|\brs\.?)\s*(\d[\d,]*)\s+(?:total\s+)?budget\b/i.exec(turn.content);
@@ -300,8 +302,8 @@ function requestedMaxTotal(messages: ChatTurnMessage[]) {
 
 function orderingProfile(user: UserProfile, messages: ChatTurnMessage[]): UserProfile {
   const latest = messages.at(-1)?.content ?? "";
-  const isEdit = /\b(?:make it|change|swap|replace|remove|double)\b/i.test(latest);
-  const priorRequest = isEdit
+  const isFollowUp = FOLLOW_UP_REFERENCE.test(latest);
+  const priorRequest = isFollowUp
     ? messages.slice(0, -1).reverse().find((message) => message.role === "user")?.content ?? ""
     : "";
   const text = priorRequest + " " + latest;
