@@ -23,7 +23,6 @@ export interface ParsedOrderPlaced {
 export type StructuredBlock =
   | { type: "heading"; text: string }
   | { type: "paragraph"; text: string }
-  | { type: "heading"; text: string }
   | { type: "table"; headers: string[]; rows: string[][]; alignments: ("start" | "center" | "end")[] }
   | { type: "ordered_list"; items: string[] }
   | { type: "bullet_list"; items: string[] };
@@ -54,6 +53,18 @@ export function formatReplyTable(headers: string[], rows: string[][], numericCol
   return [row(headers), row(separators), ...rows.map(row)].join("\n");
 }
 
+const INCLUDED_FEES_NOTE = "Prices include tax and delivery.";
+
+export function normalizeGenieReply(content: string): string {
+  return content
+    // Strip stray escaped emphasis at the start of an assistant note, including a paired closing marker.
+    .replace(/^([ \t]*)\\+\*+[ \t]*(.*?)(?:\\+\*+)?(?=\r?$)/gm, "$1$2")
+    .replace(
+      /^([ \t]*)(?:\*{1,2})?Totals?\s+(?:are|is)\s+(?:the\s+)?system[ \u2010-\u2015-]+calculated\b[^.!?\r\n]*\binclud(?:e|es|ing)\b(?=[^.!?\r\n]*\btax\b)(?=[^.!?\r\n]*\bdelivery\b)[^.!?\r\n]*[.!?]\*{0,2}/gim,
+      "$1" + INCLUDED_FEES_NOTE,
+    );
+}
+
 export function formatDishRecommendations(
   heading: string,
   choices: readonly DishRecommendation[],
@@ -62,11 +73,10 @@ export function formatDishRecommendations(
   const [first] = choices;
   if (!first) return "";
   const title = "### " + heading;
-  const note = "Totals are shown with delivery and tax.";
   if (table || choices.length > 1) {
     const rows = choices.map(({ dish, restaurant, total, eta }) => [dish, restaurant, "₹" + total, eta + " min"]);
     const comparison = formatReplyTable(["Dish", "Restaurant", "Total", "ETA"], rows, [2, 3]);
-    return [title, intro, comparison, note].filter(Boolean).join("\n\n");
+    return [title, intro, comparison, INCLUDED_FEES_NOTE].filter(Boolean).join("\n\n");
   }
   return [title, intro, "**" + first.dish + "**",
     [
@@ -142,7 +152,7 @@ export function parseOrderPlaced(content: string): ParsedOrderPlaced | null {
  */
 export function parseStructuredBlocks(content: string): StructuredBlock[] {
   const blocks: StructuredBlock[] = [];
-  const lines = content.trim().replace(/^\`\`\`(?:markdown|md)?\s*\r?\n([\s\S]*)\r?\n\`\`\`$/i, "$1")
+  const lines = normalizeGenieReply(content).trim().replace(/^\`\`\`(?:markdown|md)?\s*\r?\n([\s\S]*)\r?\n\`\`\`$/i, "$1")
     .replace(/\r\n/g, "\n").split("\n");
 
   let paragraphBuffer: string[] = [];

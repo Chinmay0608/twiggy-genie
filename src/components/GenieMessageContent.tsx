@@ -6,7 +6,8 @@ import { parseGenieReply } from "@/lib/format-genie-message";
 import type { ToolTraceEvent } from "@/lib/types";
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  return text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g).map((part, index) => {
+  return text.split(/(\\[*_`\\]|\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`\n]+`)/g).map((part, index) => {
+    if (/^\\[*_`\\]$/.test(part)) return part.slice(1);
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return <strong key={index}>{part.slice(2, -2)}</strong>;
     }
@@ -169,7 +170,10 @@ export default function GenieMessageContent({
                     ))}</tr></thead>
                     <tbody>{block.rows.map((row, rowIndex) => (
                       <tr key={rowIndex}>{row.map((cell, column) => (
-                        <td key={column} data-align={block.alignments[column]}>{renderInlineMarkdown(cell)}</td>
+                        <td key={column} data-align={block.alignments[column]}
+                          className={/^(?:₹\s*[\d,.]+|\d+\s*(?:min|minutes?))$/i.test(cell.replaceAll("**", "")) ? "genie-table-value" : undefined}>
+                          {renderInlineMarkdown(cell)}
+                        </td>
                       ))}</tr>
                     ))}</tbody>
                   </table>

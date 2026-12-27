@@ -40,6 +40,100 @@ async function dosaFixture() {
 }
 
 describe("Genie conversation follow-ups", () => {
+  it("streams provider replies with plain fee copy and clean formatting", async () => {
+    vi.stubEnv("GROQ_API_KEY", "fixture-key");
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    complete.mockResolvedValueOnce({ choices: [{ message: {
+      content: String.raw`\*Totals are the system-calculated single-item cost including 5% tax and ₹29 delivery (if subtotal < ₹399).` +
+        " Both fit your ₹400 budget.",
+    } }] });
+    const events: unknown[] = [];
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "groq",
+      messages: [{ role: "user", content: "What are my choices?" }],
+      onEvent: (event) => events.push(event),
+    });
+    const expected = "Prices include tax and delivery. Both fit your ₹400 budget.";
+    expect(result.reply).toBe(expected);
+    expect(events).toContainEqual({ type: "text_delta", delta: expected });
+    expect(events).toContainEqual(expect.objectContaining({ type: "done", reply: expected }));
+  });
+
+  it("answers the screenshot's ₹400 hunger request with verified meals instead of dessert lookalikes", async () => {
+    const { store, user, before } = await dosaFixture();
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "groq",
+      messages: [
+        { role: "user", content: "Does Biryani Express 31 have biryani?" },
+        { role: "assistant", content: "The restaurant serves desserts." },
+        { role: "user", content: "What to do I am hungry and I have a budget of 400" },
+      ],
+    });
+    const table = parseStructuredBlocks(result.reply).find((block) => block.type === "table");
+    expect(table?.headers).toEqual(["Dish", "Restaurant", "Total", "ETA"]);
+    expect(table?.rows.length).toBeGreaterThan(1);
+    for (const [name, restaurantName, total] of table?.rows ?? []) {
+      const restaurant = (await store.getAllRestaurants()).find((entry) => entry.name === restaurantName)!;
+      expect(restaurant.cuisine).not.toBe("Desserts");
+      const menu = await getMenu(store, user, { restaurant_id: restaurant.id, query: name, max_total: 400 });
+      expect(menu.safe_dishes.some((dish) => dish.name === name && "₹" + calculatePricing(dish.price, 1).total === total)).toBe(true);
+    }
+    expect(complete).not.toHaveBeenCalled();
+    expect(await store.getCart(user.id)).toEqual(before);
+  });
+
+  it("rejects a biryani request at a dessert restaurant and still recommends its real desserts when asked", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    const ask = (content: string, preferredProvider: "groq" | "fallback") =>
+      runGenieTurn({ store, user, preferredProvider, messages: [{ role: "user", content }] });
+    const biryani = await ask("Suggest veg biryani from Biryani Express 31 under ₹400", "groq");
+    expect(biryani.reply).toContain("couldn't find a biryani");
+    expect(biryani.reply).not.toMatch(/rasmalai|gulab jamun/i);
+    expect(complete).not.toHaveBeenCalled();
+
+    const dessert = await ask("Recommend a dessert from Biryani Express 31 under ₹400", "fallback");
+    expect(dessert.reply).toContain("Biryani Express 31");
+    expect(dessert.reply).toMatch(/rasmalai|gulab jamun|fruit custard|peanut chikki/i);
+    expect((await store.getCart(user.id)).items).toEqual([]);
+  });
+
+  it("prices each recommendation for both vegetarian meals within the combined budget", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "nonveg", city: "Bengaluru", budget: 900 });
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "groq",
+      messages: [{ role: "user", content: "Suggest quick options for two veg meals on a ₹500 total budget" }],
+    });
+    const table = parseStructuredBlocks(result.reply).find((block) => block.type === "table");
+    expect(table?.headers).toEqual(["Dish", "Restaurant", "Total", "ETA"]);
+    expect(table?.rows.length).toBeGreaterThan(1);
+    for (const [name, restaurantName, total] of table?.rows ?? []) {
+      expect(name).toMatch(/^2 × /);
+      const restaurant = (await store.getAllRestaurants()).find((entry) => entry.name === restaurantName)!;
+      expect(restaurant.cuisine).not.toBe("Desserts");
+      const variants = (await store.getDishesByRestaurant(restaurant.id)).filter((dish) =>
+        dish.veg_type === "veg" && "2 × " + dish.name === name);
+      expect(variants.some((dish) => "₹" + calculatePricing(dish.price * 2, 1).total === total)).toBe(true);
+      expect(Number(total.slice(1))).toBeLessThanOrEqual(500);
+    }
+    expect(complete).not.toHaveBeenCalled();
+    expect((await store.getCart(user.id)).items).toEqual([]);
+  });
+
+  it("explains when no two-meal option fits instead of showing one-meal prices", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru" });
+    const result = await runGenieTurn({
+      store, user, preferredProvider: "groq",
+      messages: [{ role: "user", content: "Show veg meal options for 2 people under ₹50" }],
+    });
+    expect(result.reply).toContain("for 2 people within ₹50 including delivery and tax");
+    expect(parseStructuredBlocks(result.reply).some((block) => block.type === "table")).toBe(false);
+    expect(complete).not.toHaveBeenCalled();
+  });
+
   it("suggests available lunch dishes using IST without contacting a weather service", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-26T07:30:00Z"));
@@ -52,7 +146,7 @@ describe("Genie conversation follow-ups", () => {
     });
     expect(result.provider).toBe("contextual-picks");
     expect(result.reply).toContain("Quick lunch");
-    expect(result.reply).toContain("with delivery and tax");
+    expect(result.reply).toContain("Prices include tax and delivery.");
     expect(parseStructuredBlocks(result.reply).find((block) => block.type === "table")).toMatchObject({
       headers: ["Dish", "Restaurant", "Total", "ETA"],
     });
@@ -78,13 +172,13 @@ describe("Genie conversation follow-ups", () => {
     };
     const rainy = await run("Delhi");
     expect(rainy.reply).toContain("22°C with rain in Delhi");
-    expect(rainy.reply).toContain("with delivery and tax");
+    expect(rainy.reply).toContain("Prices include tax and delivery.");
     const url = new URL(String(weatherFetch.mock.calls[0][0]));
     expect(url.hostname).toBe("api.open-meteo.com");
     expect(url.searchParams.get("latitude")).toBe(String(defaultCoordsForCity("Delhi").lat));
     const fallback = await run("Mumbai");
     expect(fallback.reply).toContain("Current weather is unavailable");
-    expect(fallback.reply).toContain("with delivery and tax");
+    expect(fallback.reply).toContain("Prices include tax and delivery.");
   });
 
   it("understands a Hinglish order, its full budget, and a read-only follow-up", async () => {

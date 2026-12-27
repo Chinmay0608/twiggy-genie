@@ -478,13 +478,14 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .genie-table-region { min-width: 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 9px; }
 .genie-table-region:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .genie-table { width: 100%; border-collapse: collapse; font-size: 12px; line-height: 1.35; }
-.genie-table th, .genie-table td { padding: 7px 8px; vertical-align: top; }
+.genie-table th, .genie-table td { padding: 7px 8px; vertical-align: top; overflow-wrap: normal; word-break: normal; }
 .genie-table th { background: #fbf1f3; color: #73213b; font-weight: 720; }
 .genie-table td { border-top: 1px solid var(--line); }
 .genie-table td:first-child { font-weight: 650; }
 .genie-table [data-align="start"] { text-align: start; }
 .genie-table [data-align="center"] { text-align: center; }
 .genie-table [data-align="end"] { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.genie-table .genie-table-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .genie-table tr:nth-child(even) td { background: #fdfaf8; }
 .genie-reply-card { display: grid; gap: 10px; }
 .genie-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }

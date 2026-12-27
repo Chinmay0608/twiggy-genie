@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDishRecommendations, genieReplyForSpeech, parseCartPreview, parseGenieReply, parseOrderPlaced, parseStructuredBlocks } from "@/lib/format-genie-message";
+import { formatDishRecommendations, genieReplyForSpeech, normalizeGenieReply, parseCartPreview, parseGenieReply, parseOrderPlaced, parseStructuredBlocks } from "@/lib/format-genie-message";
 
 describe("format-genie-message", () => {
   it("renders model tables, headings and continued lists without interpreting HTML", () => {
@@ -23,6 +23,19 @@ describe("format-genie-message", () => {
     expect(parseStructuredBlocks("Dosa | Idli\nAn ordinary paragraph")).toEqual([
       { type: "paragraph", text: "Dosa | Idli\nAn ordinary paragraph" },
     ]);
+  });
+
+  it("cleans escaped fee footnotes for display and speech without changing useful details", () => {
+    const note = String.raw`\*Totals are the system‑calculated single‑item cost including 5 % tax and ₹29 delivery (if subtotal < ₹399).` +
+      " Both fit your ₹400 budget.";
+    expect(normalizeGenieReply(note)).toBe("Prices include tax and delivery. Both fit your ₹400 budget.");
+    expect(parseGenieReply(note)).toEqual({
+      kind: "structured",
+      blocks: [{ type: "paragraph", text: "Prices include tax and delivery. Both fit your ₹400 budget." }],
+    });
+    expect(genieReplyForSpeech(note)).toBe("Prices include tax and delivery. Both fit your rupees 400 budget.");
+    expect(normalizeGenieReply(String.raw`\\*Prices include tax and delivery.\*`)).toBe("Prices include tax and delivery.");
+    expect(normalizeGenieReply("- **Tax:** ₹18\n- **Delivery:** ₹29")).toBe("- **Tax:** ₹18\n- **Delivery:** ₹29");
   });
 
   it("labels one recommendation and formats multiple choices as a comparison", () => {
