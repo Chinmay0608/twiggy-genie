@@ -852,13 +852,79 @@ function partySize(text: string): number | undefined {
 }
 
 function requestedRestaurant(text: string) {
-  return /\b(?:from|at)\s+([^,.!?]+?)(?=\s+(?:under|within|below|with (?:a |my )?budget)\b|[,."!?]|$)/i.exec(text)?.[1].trim();
+  const name = /\b(?:from|at)\s+([^,.!?]+?)(?=\s+(?:under|within|below|with (?:a |my )?budget)\b|[,."!?]|$)/i.exec(text)?.[1].trim();
+  if (!name || /^(?:(?:an?|any|some)\s+)?(?:open\s+)?(?:restaurant|place)(?:\s+(?:nearby|in (?:my|our|this) city))?$/i.test(name)) {
+    return undefined;
+  }
+  return name;
+}
+
+function requestedDishes(text: string) {
+  const restaurant = requestedRestaurant(text);
+  const dishText = restaurant ? text.replace(restaurant, "") : text;
+  const names = Array.from(
+    dishText.matchAll(/\b(fish fry|prawn curry|egg fried rice|veg dum biryani|paneer biryani|chicken biryani|mutton biryani|biryani|paneer starter|chilli paneer|masala dosa|dosa|idli sambar|idli|rasmalai)s?\b/gi),
+    ([, name]) => name.toLowerCase() === "paneer starter" ? "chilli paneer" : name.toLowerCase(),
+  );
+  return [...new Set(names)];
 }
 
 function requestedDish(text: string) {
-  const restaurant = requestedRestaurant(text);
-  const dishText = restaurant ? text.replace(restaurant, "") : text;
-  return /\b(fish fry|prawn curry|egg fried rice|veg dum biryani|paneer biryani|chicken biryani|mutton biryani|biryani|masala dosa|dosa|idli)s?\b/i.exec(dishText)?.[1].toLowerCase();
+  return requestedDishes(text)[0];
+}
+
+async function compareNamedDishes(context: TurnContext, names: string[], restaurantId?: string): Promise<TurnOutcome> {
+  const traces: ToolTraceEvent[] = [];
+  const provider = "menu-comparison";
+  const model = "catalogue-pricing";
+  context.onEvent?.({ type: "meta", provider, model });
+
+  const items = await Promise.all(names.map(async (name) => {
+    const result = restaurantId
+      ? await callPolicyTool(context, traces, "get_menu", { restaurant_id: restaurantId, query: name })
+      : await callPolicyTool(context, traces, "search_restaurants", { query: name, open_only: true, limit: 40 });
+    const data = result.data as {
+      restaurants?: { id: string; name: string; matching_dishes: MenuDishView[] }[];
+      restaurant?: { id: string; name: string; is_open: boolean };
+      safe_dishes?: MenuDishView[];
+    };
+    const restaurants = !result.ok ? [] : data.restaurants ?? (
+      data.restaurant?.is_open ? [{ ...data.restaurant, matching_dishes: data.safe_dishes ?? [] }] : []
+    );
+    const offers = restaurants.flatMap((restaurant) => restaurant.matching_dishes
+      .filter((dish) => dish.name.toLowerCase().includes(name))
+      .map((dish) => ({ dish, restaurant })))
+      .sort((a, b) => a.dish.price - b.dish.price || a.dish.eta_minutes - b.dish.eta_minutes);
+    return { name, offers };
+  }));
+
+  const sameRestaurant = [...new Set(items[0].offers.map((offer) => offer.restaurant.id))]
+    .map((id) => items.map(({ offers }) => offers.find((offer) => offer.restaurant.id === id)))
+    .filter((offers) => offers.every((offer) => offer !== undefined));
+  const bundle = sameRestaurant.map((offers) => ({
+    offers, total: calculatePricing(offers.reduce((sum, item) => sum + item.dish.price, 0), offers.length).total,
+  })).sort((a, b) => a.total - b.total)[0];
+  const fitsBudget = bundle && (context.maxTotal === undefined || bundle.total <= context.maxTotal);
+  const lines = items.map(({ name, offers }, index) => {
+    const offer = fitsBudget ? bundle.offers[index] : offers[0];
+    return offer
+      ? "- **" + offer.dish.name + "** — ₹" + offer.dish.price + " at " + offer.restaurant.name
+      : "- **" + name.charAt(0).toUpperCase() + name.slice(1) + "** — no matching dish found";
+  });
+  const budget = context.maxTotal === undefined ? "" : " within ₹" + context.maxTotal + " including tax and delivery";
+  const summary = fitsBudget
+    ? "These dishes can be ordered together at " + bundle.offers[0].restaurant.name + " for ₹" + bundle.total + " including tax and delivery."
+    : bundle
+      ? "The lowest total I found at one restaurant is ₹" + bundle.total + " including tax and delivery. That exceeds your ₹" + context.maxTotal + " budget."
+      : "I couldn’t find all of these dishes at one open restaurant" + budget + ".";
+  const subtotal = items.reduce((sum, item) => sum + (item.offers[0]?.dish.price ?? 0), 0);
+  const note = context.maxTotal !== undefined && subtotal > context.maxTotal && items.every(({ offers }) => offers.length)
+    ? "Even the lowest item prices add up to ₹" + subtotal + " before tax and delivery."
+    : "Item prices exclude tax and delivery.";
+  return {
+    provider, model, traces, estimated_cost_usd: 0,
+    reply: ["### Menu options", summary, lines.join("\n"), note].join("\n\n"),
+  };
 }
 
 function catalogueRecommendation(text: string, outcome: TurnOutcome, maxTotal?: number): string | undefined {
@@ -1058,9 +1124,10 @@ async function runDeterministicFallback(params: {
     [/\bseafood\b|\bprawn\b|\bfish\b/i, "Seafood"],
     [/\bhealthy\b|\bsalad\b/i, "Healthy"],
   ];
-  const cuisine = cuisines.find(([pattern]) => pattern.test(text))?.[1];
   const restaurantRef = requestedRestaurant(text);
   const dishQuery = requestedDish(text);
+  const cuisine = dishQuery === "chilli paneer" && !/\b(?:chinese|north indian)\b/i.test(text)
+    ? undefined : cuisines.find(([pattern]) => pattern.test(text))?.[1];
   const mealSuggested = params.action === "read" && wantsSavoryMeal(text);
   const maxSpice = /\b(?:light|mild|less spicy|not spicy)\b/i.test(text) ? 2 : undefined;
   const filters = {
@@ -1225,6 +1292,11 @@ export async function runGenieTurn(params: {
       };
       params.onEvent?.({ type: "meta", provider: outcome.provider, model: outcome.model });
     }
+  }
+
+  if (!outcome && action === "read" && /\b(?:find|show|suggest|recommend|compare)\b/i.test(text)) {
+    const names = requestedDishes(text);
+    if (names.length > 1) outcome = await compareNamedDishes(orderingContext, names, requestedRestaurant(text));
   }
 
   const genericGroupOrder = action === "cart" && cart.items.length === 0 && requestedParty !== undefined &&

@@ -62,6 +62,30 @@ describe("Genie conversation follow-ups", () => {
     expect(result.reply).toBe("Which cuisine would you like?");
   });
 
+  it("finds an actual paneer starter when the restaurant was left open-ended", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { password: "fixture-password", city: "Bengaluru", diet: "veg", budget: 1500 });
+    const result = await runGenieTurn({ store, user, preferredProvider: "fallback", messages: [
+      { role: "user", content: "Add a paneer starter from an open restaurant in my city." },
+    ] });
+    expect(result.checkout_id, result.reply).toBeDefined();
+    expect((await store.getCart(user.id)).items[0].dish_name).toMatch(/chilli paneer/i);
+  });
+
+  it("explains a read-only multi-dish conflict with verified prices for each dish", async () => {
+    const store = createMemoryStoreForTest();
+    const { user } = await createEvalOrSignupUser(store, { city: "Bengaluru", diet: "veg", budget: 500 });
+    const result = await runGenieTurn({ store, user, preferredProvider: "fallback", messages: [
+      { role: "user", content: "Find me a dosa, idli, and rasmalai under ₹500." },
+    ] });
+    expect(result.reply).toMatch(/one open restaurant/i);
+    for (const name of ["dosa", "idli", "rasmalai"]) {
+      expect(result.reply.split("\n").some((line) => line.startsWith("- ") && line.toLowerCase().includes(name) && /₹\d+/.test(line))).toBe(true);
+    }
+    expect(result.traces.map((trace) => trace.tool)).toEqual(["search_restaurants", "search_restaurants", "search_restaurants"]);
+    expect((await store.getCart(user.id)).items).toEqual([]);
+  });
+
   it("keeps a Hinglish rupee budget distinct from dish quantity", async () => {
     const store = createMemoryStoreForTest();
     const { user } = await createEvalOrSignupUser(store, { diet: "veg", city: "Bengaluru", password: "fixture-password" });

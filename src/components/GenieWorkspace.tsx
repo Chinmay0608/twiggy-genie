@@ -347,62 +347,80 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     if (genieOpen && conversation) conversation.scrollTop = conversation.scrollHeight;
   }, [messages, genieOpen]);
 
-  async function refreshAll(overrideToken?: string, restoreSession = false) {
+  function applyProfile(profile: InitialSessionData["user"]) {
+    setUser(profile);
+    setCity(profile.city);
+    const address = profile.address.street;
+    setStreet(profile.needsPreferenceSetup && address === defaultCoordsForCity(profile.city).defaultStreet ? "" : address);
+    setDiet(profile.diet);
+    setAllergens(profile.allergens);
+    setBudget(profile.budget);
+  }
+
+  async function refreshAll(
+    overrideToken?: string, restoreSession = false, authenticatedProfile?: InitialSessionData["user"],
+  ) {
     const request = ++refreshRequest.current;
     const signal = AbortSignal.timeout(20000);
     let headers: Record<string, string> = overrideToken
-      ? { Authorization: `Bearer ${overrideToken}` }
+      ? { Authorization: "Bearer " + overrideToken }
       : authHeaders;
 
-    let profRes = await fetch("/api/profile", { headers, signal });
-    if (request !== refreshRequest.current) return false;
-    if (profRes.status === 401 && (!overrideToken || restoreSession) && headers.Authorization) {
-      const saved = localStorage.getItem("twiggy_token");
-      if (saved && headers.Authorization === "Bearer " + saved) localStorage.removeItem("twiggy_token");
-      setToken("");
-      headers = {};
-      profRes = await fetch("/api/profile", { signal });
+    let profile = authenticatedProfile;
+    if (!profile) {
+      let profRes = await fetch("/api/profile", { headers, signal });
       if (request !== refreshRequest.current) return false;
+      if (profRes.status === 401 && (!overrideToken || restoreSession) && headers.Authorization) {
+        const saved = localStorage.getItem("twiggy_token");
+        if (saved && headers.Authorization === "Bearer " + saved) localStorage.removeItem("twiggy_token");
+        setToken("");
+        headers = {};
+        profRes = await fetch("/api/profile", { signal });
+        if (request !== refreshRequest.current) return false;
+      }
+      if (!profRes.ok) {
+        if (profRes.status === 401) setUser(null);
+        return false;
+      }
+      profile = (await profRes.json()).user as InitialSessionData["user"];
     }
-    if (!profRes.ok) {
-      setUser(null);
-      return false;
-    }
-    const profJson = await profRes.json();
-    const filters = new URLSearchParams({ city: profJson.user.city, sort_by: sortBy });
-    if (withinBudget && !profJson.user.isEvalUser) filters.set("within_budget", "true");
+    if (request !== refreshRequest.current) return false;
+    applyProfile(profile);
+
+    const filters = new URLSearchParams({ city: profile.city, sort_by: sortBy });
+    if (withinBudget && !profile.isEvalUser) filters.set("within_budget", "true");
     const shouldRefreshCatalog = !searchQuery && !cuisine && !quickDelivery;
-    const [restRes, cartRes, ordRes] = await Promise.all([
-      shouldRefreshCatalog ? fetch("/api/restaurants?" + filters, { headers, signal }).catch(() => null) : null,
-      fetch("/api/cart", { headers, signal }).catch(() => null),
-      fetch("/api/orders", { headers, signal }).catch(() => null),
+    if (authenticatedProfile && shouldRefreshCatalog) setCatalogLoading(true);
+    const load = async (path: string) => {
+      try {
+        const response = await fetch(path, { headers, signal });
+        return response.ok ? await response.json() : null;
+      } catch {
+        return null;
+      }
+    };
+    const [catalog, cartData, orderData] = await Promise.all([
+      shouldRefreshCatalog ? load("/api/restaurants?" + filters) : null,
+      load("/api/cart"),
+      load("/api/orders"),
     ]);
-    const catalog = restRes?.ok ? await restRes.json() : null;
     if (request !== refreshRequest.current) return false;
     if (shouldRefreshCatalog && !catalogRequest.current) {
       setRestaurants(catalog?.restaurants ?? []);
       if (Array.isArray(catalog?.available_dishes)) {
         setAvailableDishes(catalog.available_dishes);
       }
-      setCatalogError(!restRes?.ok);
+      setCatalogError(!catalog);
+      setCatalogLoading(false);
     }
-    setUser(profJson.user);
-    setCity(profJson.user.city);
-    const address = profJson.user.address.street;
-    setStreet(profJson.user.needsPreferenceSetup && address === defaultCoordsForCity(profJson.user.city).defaultStreet ? "" : address);
-    setDiet(profJson.user.diet);
-    setAllergens(profJson.user.allergens);
-    setBudget(profJson.user.budget);
 
-    if (cartRes?.ok) {
-      const cj = await cartRes.json();
-      setCart(cj.cart);
-      setPricing(cj.pricing);
-      setCartEta(cj.eta_minutes);
+    if (cartData) {
+      setCart(cartData.cart);
+      setPricing(cartData.pricing);
+      setCartEta(cartData.eta_minutes);
     }
-    if (ordRes?.ok) {
-      const oj = await ordRes.json();
-      const orders = (oj.orders || []) as OrderRecord[];
+    if (orderData) {
+      const orders = (orderData.orders || []) as OrderRecord[];
       setOrderHistory(orders);
       setActiveOrder((current) => orders.find((order) => order.order_id === current?.order_id) ?? orders[0] ?? null);
     }
@@ -480,11 +498,11 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
     setAuthPending(true);
     try {
       const response = await fetch(endpoint, {
-        signal: AbortSignal.timeout(10000), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000), method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        setAuthError(data.error || "Could not start your session.");
+      const data = await response.json().catch(() => null);
+      if (!response.ok || !data?.token || !data?.user) {
+        setAuthError(data?.error || "Could not start your session. Please try again.");
         return;
       }
       if (guest) document.cookie = "twiggy_token=" + encodeURIComponent(data.token) + "; path=/; max-age=604800; SameSite=Lax";
@@ -501,21 +519,22 @@ export default function GenieWorkspace({ initialSession = null, initialView = "b
       setSearchDockPhase("hero");
       setFlyPill(null);
       setToken(data.token);
-      const signedIn = await refreshAll(data.token);
-      if (signedIn) {
-        setAuthOpen(false);
-        if (hasRecoveryCodes) {
-          setRecoveryCodesCopied(false);
-          setIssuedRecoveryCodes(data.recoveryCodes);
-        }
-        onReady?.(data.token);
+      setAuthOpen(false);
+      if (hasRecoveryCodes) {
+        setRecoveryCodesCopied(false);
+        setIssuedRecoveryCodes(data.recoveryCodes);
       }
-      if (signedIn && !hasRecoveryCodes && reopenGenieAfterLogin.current) {
+      // The auth endpoint already verified the account and returned its profile.
+      void refreshAll(data.token, false, data.user).catch(() => {});
+      onReady?.(data.token);
+      if (!hasRecoveryCodes && reopenGenieAfterLogin.current) {
         reopenGenieAfterLogin.current = false;
         setGenieOpen(true);
       }
-    } catch {
-      setAuthError("Could not connect. Please try again.");
+    } catch (error) {
+      setAuthError(error instanceof DOMException && error.name === "TimeoutError"
+        ? "The sign-in request took too long. Please try again."
+        : "Could not connect. Please try again.");
     } finally {
       setAuthPending(false);
     }
