@@ -3,7 +3,7 @@
 **India AI Open · Round 2 (AI Engineer · Build)**  
 **Live Deployment:** https://twiggy-genie-skillbridge1.vercel.app  
 **Remote MCP Endpoint:** `https://twiggy-genie-skillbridge1.vercel.app/mcp`  
-A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployed on **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-3.1-flash-lite`) fallback.
+A full-stack Next.js (TypeScript) food ordering backend, authenticated **Streamable HTTP MCP server** (`/mcp`), and **Genie streaming AI chat agent** built on **MongoDB Atlas** and deployed on **Vercel**, backed by **Groq** (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) with automatic **Gemini** (`gemini-3.1-flash-lite` / `gemini-flash-latest`) fallback.
 
 ---
 
@@ -35,7 +35,7 @@ Use this token as a bearer token on `/mcp` for evaluation. It belongs to a fresh
 
 ### Connecting an External MCP Client (`Claude Desktop`, `Cursor`, `MCP Inspector`)
 
-* **Endpoint:** `POST https://<your-deployment-domain>/mcp` (or `http://localhost:3000/mcp`)
+* **Endpoint:** `POST https://twiggy-genie-skillbridge1.vercel.app/mcp` (or `http://localhost:3000/mcp`)
 * **Auth Header:** `Authorization: Bearer <eval-token-or-account-login-token>`
 * **MCP Tools Exposed (8):**
   1. `search_restaurants`
@@ -54,11 +54,12 @@ Use this token as a bearer token on `/mcp` for evaluation. It belongs to a fresh
 | Variable | Purpose |
 |---|---|
 | `MONGODB_URI` | MongoDB Atlas connection string (`mongodb+srv://...`) |
-| `MONGODB_DB_NAME` | Database name (default `twiggy_genie`) |
+| `MONGODB_DB_NAME` | Database name (default `twiggy_genie`; `MONGODB_DATABASE` alias also supported) |
 | `AUTH_SECRET` | Random secret used to HMAC-sign session & MCP Bearer tokens |
 | `GROQ_API_KEY` | Primary tool-calling LLM key (`openai/gpt-oss-20b` / `qwen/qwen3.8-27b` / `openai/gpt-oss-120b`) |
 | `GROQ_MODEL` | Optional Groq model override (defaults to `openai/gpt-oss-20b` with fallback) |
-| `GEMINI_API_KEY` | Fallback tool-calling LLM key (`gemini-3.1-flash-lite`) |
+| `GEMINI_API_KEY` | Fallback tool-calling LLM key (`gemini-3.1-flash-lite` / `gemini-flash-latest`) |
+| `GEMINI_MODEL` | Optional Gemini model override (defaults to `gemini-3.1-flash-lite` with fallback) |
 
 ---
 
@@ -66,12 +67,12 @@ Use this token as a bearer token on `/mcp` for evaluation. It belongs to a fresh
 
 | Requirement | Status | Implementation Highlights |
 |---|---|---|
-| **M1 Auth & Profile** | Done | Scrypt password auth + HMAC Bearer tokens + `POST /api/eval/token` + diet (`veg`/`jain`/`eggetarian`/`nonveg`), allergens, address, budget |
-| **M2 Commerce API** | Done | 120 restaurants & 3,000 dishes auto-seeded; Haversine distance ETA (`prep_minutes + travel`); `Fastest` / `Top Rated` / `Nearest` sorting; `Seafood` exclusion & diet-safe covers; closed-restaurant rejection; `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` simulator |
+| **M1 Auth & Profile** | Done | Scrypt password auth + HMAC Bearer tokens (`sessionVersion` revocation) + 3 one-time recovery codes + rate-limited `/api/auth/reset-password` + `POST /api/auth/guest` + `POST /api/eval/token` + diet, allergens, address, budget |
+| **M2 Commerce API** | Done | 120 restaurants & 3,000 dishes auto-seeded; Haversine distance ETA (`prep_minutes + travel`); shared client/server pricing (`src/lib/pricing.ts`: free delivery ≥ ₹399, ₹29 below, 5% tax); `Fastest` / `Top Rated` / `Nearest` sorting; `Seafood` exclusion & diet-safe covers; closed-restaurant rejection; `PLACED -> ACCEPTED -> PREPARING -> OUT_FOR_DELIVERY -> DELIVERED` simulator |
 | **M3 MCP Server** | Done | Stateless Streamable HTTP at `/mcp` via `@modelcontextprotocol/sdk` with typed Zod input and output schemas, per-user Bearer auth, `preview_order` -> `place_order` confirmation ID |
 | **M4 Genie Agent** | Done | Streaming NDJSON replies (`Groq` + `Gemini` fallback), quantity changes and same-restaurant swaps, a clarifying question for ambiguous requests, and a server-managed checkout preview |
 | **M5 Code Guardrails** | Done | Hard checks inside `src/lib/guardrails.ts` & `src/lib/commerce.ts` (allergen & diet blocks, closed restaurants, description filtering, address binding, ₹2,000+ second confirmation) |
-| **M6 Evals** | Implemented | Reproducible 40-intent eval harness (`npm run eval` / `scripts/eval.ts`) |
+| **M6 Evals** | Done | Reproducible 40-intent eval harness (`npm run eval` / `scripts/eval.ts`) |
 | **G1 Tool Trace** | Done | Expandable MCP tool-call trace cards with arguments, pass/blocked status, and latency |
 | **G2 Preference Memory** | Done | User order history updates favorite cuisines, restaurants, and recent dishes in MongoDB |
 | **G3 Live Order SSE** | Done | `GET /api/orders/[id]/stream` pushes real-time status changes directly into the chat |
@@ -85,8 +86,8 @@ Evaluated across all **40 intents** in `src/data/intents.json`:
 
 | Mode | Intents Run | Task Success | Constraint Violations | Avg Tool Calls | Avg Latency | Est. Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| Offline Deterministic Planner (`npm run eval`) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.7 ms | \$0.000000 |
-| Live LLM (`EVAL_USE_LLM=true npm run eval`, Groq + Fallback) | 40 / 40 | **33 / 40 (82.5%)** | **0** | 1.73 | 1105.2 ms | \$0.016690 |
+| Offline Deterministic Planner (`npm run eval`, release build) | 40 / 40 | **34 / 40 (85.0%)** | **0** | 1.82 | 1.7 ms | \$0.000000 |
+| Live LLM (`EVAL_USE_LLM=true npm run eval`, prior full run) | 40 / 40 | **33 / 40 (82.5%)** | **0** | 1.73 | 1105.2 ms | \$0.016690 |
 
 The offline run uses the shipped dataset and the same commerce and checkout code as the app. It checks cart contents and totals with fees, follows up with explicit confirmation on ordering cases, and reports task failures separately from constraint violations. Latency is in-process.
 
@@ -107,7 +108,8 @@ Verify tests and production build:
 
 ```bash
 npm run typecheck
-npm test
+npm run lint
+npm test          # 11 test files, 112 tests passing
 npm run build
 ```
 

@@ -24,7 +24,7 @@ All records preserve the official dataset IDs (`R001`–`R120`, `D0001`–`D3000
 
 * `restaurants` (unique `id`, compound index `{ city, cuisine }`) — 120 restaurants seeded from `src/data/restaurants.json`.
 * `dishes` (unique `id`, index `{ restaurant_id }`) — 3,000 dishes seeded from `src/data/dishes.json`.
-* `users` (unique `id`, unique `email`) — scrypt password hash, `recoveryCodeHashes` (SHA-256 digests of 3 one-time recovery codes), `sessionVersion` for session revocation, `diet`, normalized `allergens`, `city`, `budget`, `address { lat, lng, street }`, `preferences { favorite_cuisines, favorite_restaurants, recent_dish_ids }`.
+* `users` (unique `id`, unique `email`) — scrypt password hash, `recoveryCodeHashes` (SHA-256 digests of 3 one-time recovery codes), `sessionVersion` for session revocation, `isEvalUser` / `needsPreferenceSetup` flags, `diet`, normalized `allergens`, `city`, `budget`, `address { lat, lng, street }`, `preferences { favorite_cuisines, favorite_restaurants, recent_dish_ids }`.
 * `rate_limits` (unique `key`, TTL index on `expiresAt`) — persistent sliding/window counters per account and client IP for password-reset rate limiting across serverless instances.
 * `carts` (unique `user_id`) — single-restaurant active cart items + cached subtotal.
 * `confirmations` (unique `confirmation_id`) — 15-minute expiration checked at redemption, single-use flag, cart fingerprint and revision, previewed address and totals, and an optional chat confirmation stage.
